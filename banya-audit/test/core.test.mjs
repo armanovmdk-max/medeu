@@ -196,3 +196,14 @@ test('break-even unknown (null, not 0) when no fixed costs recorded', () => {
   // fixed = salary 3000 / 3 months = 1000; variable = electricity 15000/3 = 5000 on revenue 25000 -> 1000/(1-0.2)
   assert.ok(Math.abs(b.inv.beRevenue - 1250) < 1e-9);
 });
+
+test('arithmetic check skips not_in_total entries and tolerates fractional-hour rounding', () => {
+  const E = [
+    { id: 'a', pageId: 'p', date: '2024-10-01', kind: 'income', category: 'visits', amount: 116666, status: 'recognized', flags: [] },
+    { id: 'b', pageId: 'p', date: '2024-10-01', kind: 'income', category: 'visits', amount: 833, status: 'review', flags: ['not_in_total'] },
+    { id: 't', pageId: 'p', date: '2024-10-01', kind: 'total', totalScope: 'income', amount: 116667, status: 'recognized', flags: [] },
+  ];
+  const c = C.arithmeticChecks(E)[0];
+  assert.equal(c.computed, 116666);
+  assert.equal(c.ok, true);
+});

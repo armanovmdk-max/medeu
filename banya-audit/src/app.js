@@ -698,7 +698,7 @@ function applyOcr(p, res) {
 }
 
 /* ---------- page dialog ---------- */
-const FLAG_TXT = { illegible: 'неразборчиво', date_inferred: 'дата выведена', no_date: 'нет даты', no_amount: 'нет суммы', low_conf: 'низкая уверенность', no_category: 'категория не определена', edited: 'исправлено вручную' };
+const FLAG_TXT = { illegible: 'неразборчиво', date_inferred: 'дата выведена', no_date: 'нет даты', no_amount: 'нет суммы', low_conf: 'низкая уверенность', no_category: 'категория не определена', edited: 'исправлено вручную', not_in_total: 'не в итоге дня' };
 function openPage(id, entryId) {
   S.ui.openPage = id; S.ui.hlEntry = entryId || null;
   const d = $('#pageDlg');

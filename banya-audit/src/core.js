@@ -342,14 +342,14 @@
       const stated = parseNum(t.amount);
       if (!isNum(stated)) continue;
       const scope = t.totalScope || 'income';
-      const same = live.filter((e) => e !== t && e.pageId === t.pageId && (t.date ? e.date === t.date : true));
+      const same = live.filter((e) => e !== t && e.pageId === t.pageId && (t.date ? e.date === t.date : true) && e.kind !== 'note' && !(e.flags || []).includes('not_in_total'));
       let computed;
       if (scope === 'balance') computed = sum(same.filter((e) => e.kind === 'income').map((e) => parseNum(e.amount))) - sum(same.filter((e) => e.kind === 'expense').map((e) => parseNum(e.amount)));
       else if (scope === 'visitors') computed = sum(same.map((e) => parseNum(e.visitors)));
       else computed = sum(same.filter((e) => e.kind === scope).map((e) => parseNum(e.amount)));
       const items = scope === 'visitors' ? same.filter((e) => isNum(parseNum(e.visitors))).length : same.filter((e) => (scope === 'balance' ? (e.kind === 'income' || e.kind === 'expense') : e.kind === scope)).length;
       const diff = r2(stated - computed);
-      out.push({ id: t.id, pageId: t.pageId, date: t.date, scope, stated, computed: r2(computed), diff, items, ok: Math.abs(diff) < 0.5 });
+      out.push({ id: t.id, pageId: t.pageId, date: t.date, scope, stated, computed: r2(computed), diff, items, ok: Math.abs(diff) <= 2 });
     }
     return out;
   }
