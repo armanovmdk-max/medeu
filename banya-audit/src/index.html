@@ -138,6 +138,10 @@ tr.click{cursor:pointer}
 
 /* archive */
 .drop{border:1.5px dashed #4a3f27;border-radius:var(--r);padding:28px 20px;text-align:center;display:grid;gap:10px;justify-items:center;background:linear-gradient(180deg,rgba(212,174,98,.06),transparent);cursor:pointer}
+.cam{display:flex;flex-wrap:wrap;gap:10px}
+.cam .btn{flex:1 1 220px;min-height:56px;font-size:16px}
+.fab{position:fixed;right:18px;bottom:calc(18px + env(safe-area-inset-bottom,0px));z-index:30;width:64px;height:64px;border-radius:50%;border:0;background:linear-gradient(180deg,#e2bf74,#c99f50);color:#1b1407;display:none;place-items:center;box-shadow:0 10px 30px rgba(0,0,0,.5);cursor:pointer}
+@media(max-width:980px){body.arch .fab{display:grid}}
 .drop.over{border-color:var(--gold2);background:var(--goldbg)}
 .pages{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(210px,1fr))}
 .pg{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden;display:grid;cursor:pointer;text-align:left;padding:0}
@@ -273,9 +277,11 @@ pre.tr{white-space:pre-wrap;font:13px/1.5 ui-monospace,Menlo,monospace;color:var
 </div>
 <div class="tip" id="tip" hidden></div>
 <div class="toast" id="toast" hidden></div>
+<button class="fab" id="fab" aria-label="Сфотографировать страницу"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
 <dialog id="pageDlg"></dialog>
 <dialog id="smallDlg" class="small"></dialog>
-<input type="file" id="fileIn" accept="image/jpeg,image/png,image/webp" multiple hidden>
+<input type="file" id="fileIn" accept="image/*" multiple hidden>
+<input type="file" id="camIn" accept="image/*" capture="environment" hidden>
 <input type="file" id="restoreIn" accept="application/json,.json" hidden>
 <script>/*CORE*/</script>
 <script>/*APP*/</script>

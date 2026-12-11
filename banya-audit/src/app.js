@@ -218,6 +218,7 @@ function route() {
   S.ui.view = VIEWS.some((v) => v[0] === h) ? h : 'overview';
   for (const [id] of VIEWS) $('#v-' + id).hidden = id !== S.ui.view;
   $('#viewTitle').textContent = VIEWS.find((v) => v[0] === S.ui.view)[1];
+  document.body.classList.toggle('arch', S.ui.view === 'archive');
   renderAll();
   window.scrollTo(0, 0);
 }
@@ -484,6 +485,8 @@ function vArchive() {
   if (el.querySelector('#hintYear') && el.contains(document.activeElement)) { patchArchiveList(pages, stName); return; }
   el.innerHTML = `<div class="row" style="justify-content:space-between"><div><h1>Архив документов</h1><p class="muted" style="margin-top:8px">Оригиналы фотографий хранятся вместе с записями. Каждая цифра ведёт к своей странице.</p></div></div>
   <div class="panel">
+   <div class="cam"><button class="btn gold" id="camBtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Сфотографировать страницу</button><button class="btn" id="galBtn">Выбрать из галереи</button></div>
+   <p class="dim small">Снимок сразу сохраняется в архив${Store.sample ? ' и отправляется на распознавание' : ''}. Снимайте страницу целиком, сверху, без бликов. Можно снимать подряд — каждая следующая страница добавится в очередь.</p>
    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Выбрать фотографии">
     <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#d4ae62" stroke-width="1.5" aria-hidden="true"><rect x="3" y="5" width="18" height="15" rx="2"/><circle cx="12" cy="12.5" r="3.5"/><path d="M8 5l1.5-2h5L16 5"/></svg>
     <b>Перетащите фотографии страниц или нажмите, чтобы выбрать</b>
@@ -500,6 +503,8 @@ function vArchive() {
    ${pages.some((x) => x.st === 'uploaded') && canOcr ? '<button class="btn gold sm" id="ocrAll">Распознать все новые</button>' : ''}</div>
   <div class="pages" id="pagesList"></div>`;
   patchArchiveList(pages, stName);
+  $('#camBtn').onclick = () => $('#camIn').click();
+  $('#galBtn').onclick = () => $('#fileIn').click();
   const drop = $('#drop');
   drop.onclick = () => $('#fileIn').click();
   drop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#fileIn').click(); } };
@@ -531,15 +536,31 @@ async function hashBlob(b) {
   try { const h = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(h)].map((x) => x.toString(16).padStart(2, '0')).join(''); }
   catch (e) { let h = 2166136261; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i++) { h ^= u[i]; h = Math.imul(h, 16777619); } return 'fnv' + (h >>> 0).toString(16) + '-' + u.length; }
 }
-async function addFiles(files) {
-  const imgs = files.filter((f) => /^image\/(jpeg|png|webp)$/.test(f.type));
-  if (files.length && !imgs.length) { toast('Поддерживаются JPEG, PNG и WebP. Фото с iPhone (HEIC) сохраните как JPEG.'); return; }
+async function toJpeg(f) {
+  if (/^image\/(jpeg|png|webp)$/.test(f.type)) return f;
+  try {
+    const bmp = await loadBitmap(f);
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    c.getContext('2d').drawImage(bmp, 0, 0);
+    const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.92));
+    return b ? new File([b], (f.name || 'photo').replace(/\.\w+$/, '') + '.jpg', { type: 'image/jpeg' }) : null;
+  } catch (e) { return null; }
+}
+let autoSave = false;
+async function addFiles(files, auto) {
+  const imgs = [];
+  for (const f of files) { if (!/^image\//.test(f.type) && !/\.(heic|heif)$/i.test(f.name || '')) continue; const j = await toJpeg(f); if (j) imgs.push(j); }
+  if (files.length && !imgs.length) { toast('Не удалось открыть фото. Поддерживаются JPEG, PNG и WebP; снимки HEIC сохраните как JPEG.'); return; }
   for (const f of imgs) {
     const hash = await hashBlob(f);
     const dupe = S.pages.find((p) => p.hash === hash) || Q.find((q) => q.hash === hash);
+    if (auto && dupe) { toast('Эта страница уже есть в архиве (' + (dupe.fileName || dupe.file.name) + ') — снимок пропущен.'); continue; }
     Q.push({ id: uid('q'), file: f, hash, dupe: dupe ? (dupe.fileName || dupe.file.name) : null, url: URL.createObjectURL(f), state: 'ready' });
   }
   renderQueue();
+  if (auto) {
+    if (savingQ) autoSave = true; else saveQueue();
+  }
 }
 function renderQueue() {
   const box = $('#queue'); if (!box) return;
@@ -550,7 +571,9 @@ function renderQueue() {
   $('#clearQ').onclick = () => { Q.splice(0).forEach((q) => URL.revokeObjectURL(q.url)); renderQueue(); };
   $('#saveQ').onclick = saveQueue;
 }
+let savingQ = false;
 async function saveQueue() {
+  if (savingQ) return; savingQ = true;
   const btn = $('#saveQ'); if (btn) btn.disabled = true;
   const created = [];
   for (const q of Q.slice()) {
@@ -566,6 +589,8 @@ async function saveQueue() {
     renderQueue();
   }
   Q.filter((q) => q.dupe).forEach((q) => { URL.revokeObjectURL(q.url); Q.splice(Q.indexOf(q), 1); });
+  savingQ = false;
+  if (autoSave && Q.some((q) => !q.dupe && q.state === 'ready')) { autoSave = false; saveQueue(); }
   renderAll();
   if (created.length) toast(`Сохранено страниц: ${created.length}`);
   if (Store.sample) for (const p of created) { await recognize(p).catch(() => {}); }
@@ -1258,6 +1283,8 @@ function initControls() {
   ys.onchange = () => { S.ui.year = ys.value; saveUi(); renderAll(); };
   $('#inclSel').onchange = (e) => { S.ui.incl = e.target.checked; saveUi(); renderAll(); };
   $('#fileIn').onchange = (e) => { addFiles([...e.target.files]); e.target.value = ''; };
+  $('#camIn').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) { toast('Снимок получен — сохраняю' + (Store.sample ? ' и распознаю…' : '…')); addFiles(fs, true); } };
+  $('#fab').onclick = () => $('#camIn').click();
   $('#restoreIn').onchange = (e) => { if (e.target.files[0]) restore(e.target.files[0]); e.target.value = ''; };
   window.addEventListener('hashchange', route);
   document.addEventListener('paste', (e) => { const fs = [...(e.clipboardData && e.clipboardData.files || [])]; if (fs.length && S.ui.view === 'archive') addFiles(fs); });
