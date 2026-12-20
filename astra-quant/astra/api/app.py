@@ -1,0 +1,65 @@
+"""FastAPI application factory."""
+
+from __future__ import annotations
+
+import time
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+import astra
+from astra.core.config import PROJECT_ROOT, get_risk_limits, get_settings
+from astra.core.logging import get_logger, setup_logging
+from astra.db.session import create_schema, init_engine
+from astra.services import audit
+
+log = get_logger("api")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    get_risk_limits()  # fail fast on invalid limits
+    setup_logging(settings.resolved_log_dir, settings.log_level)
+    init_engine(settings.resolved_database_url)
+    tables = create_schema()
+    audit.audit("system_start", details={"version": astra.__version__, "tables": len(tables),
+                                         "trading_mode": settings.trading_mode})
+    yield
+    audit.audit("system_stop")
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="ASTRA QUANT", version=astra.__version__, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def request_log(request: Request, call_next):
+        rid = uuid.uuid4().hex[:12]
+        t0 = time.perf_counter()
+        response = await call_next(request)
+        ms = (time.perf_counter() - t0) * 1000
+        if request.url.path.startswith("/api"):
+            log.info("request", extra={"ctx": {"rid": rid, "method": request.method,
+                                               "path": request.url.path,
+                                               "status": response.status_code, "ms": round(ms, 1)}})
+        response.headers["X-Request-ID"] = rid
+        return response
+
+    @app.exception_handler(Exception)
+    async def unhandled(request: Request, exc: Exception):
+        # Log the full error server-side; return no internals to the client.
+        log.exception("unhandled error", extra={"ctx": {"path": request.url.path}})
+        return JSONResponse(status_code=500, content={"error": "internal_error",
+                                                      "detail": type(exc).__name__})
+
+    from astra.api.routes import system
+
+    app.include_router(system.router)
+    app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
+    return app
+
+
+app = create_app()

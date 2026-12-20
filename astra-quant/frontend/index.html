@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASTRA QUANT — System Status</title>
+<style>
+  :root { --bg:#0b0f14; --panel:#121821; --line:#1f2a36; --text:#d6dee8; --mute:#7d8a99;
+          --ok:#2ecc71; --warn:#f1c40f; --fail:#e74c3c; --accent:#4aa3ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 "Segoe UI", system-ui, sans-serif; }
+  header { padding:14px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:center; }
+  header h1 { font-size:16px; letter-spacing:.12em; margin:0; }
+  .badge { padding:2px 10px; border-radius:3px; font-size:12px; font-weight:600; border:1px solid; }
+  .paper { color:var(--warn); border-color:var(--warn); }
+  main { display:grid; grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); gap:16px; padding:20px 24px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:14px 16px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.1em; color:var(--mute); margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; font-family:Consolas, monospace; font-size:12.5px; }
+  td { padding:3px 6px; border-bottom:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; word-break:break-word; }
+  section { min-width:0; }
+  td:first-child { color:var(--mute); white-space:nowrap; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .fail { color:var(--fail); } .skip { color:var(--mute); }
+  button { background:transparent; color:var(--accent); border:1px solid var(--accent); padding:4px 12px;
+           border-radius:3px; cursor:pointer; font:inherit; margin-right:6px; }
+  button:hover { background:#4aa3ff22; }
+  .wide { grid-column:1/-1; }
+  #err { color:var(--fail); }
+</style>
+</head>
+<body>
+<header>
+  <h1>ASTRA QUANT</h1>
+  <span class="badge paper">PAPER TRADING ONLY</span>
+  <span id="hstatus" class="skip">…</span>
+  <span id="err"></span>
+</header>
+<main>
+  <section><h2>Health</h2><table id="health"></table></section>
+  <section><h2>Configuration (read-only)</h2><table id="config"></table></section>
+  <section><h2>Risk limits (locked at startup)</h2><table id="risk"></table></section>
+  <section><h2>System</h2><table id="sys"></table></section>
+  <section class="wide"><h2>Environment check</h2>
+    <button id="btnEnv">Run local check</button><button id="btnEnvNet">Run with network test</button>
+    <table id="env"></table></section>
+  <section class="wide"><h2>Audit log</h2><button id="btnAudit">Refresh</button><table id="audit"></table></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (v) => String(v).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
+const kv = (el, obj) => { el.innerHTML = Object.entries(obj).map(([k,v]) =>
+  `<tr><td>${esc(k)}</td><td>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join(""); };
+async function get(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  return r.json();
+}
+async function safe(fn) { try { $("err").textContent = ""; await fn(); } catch (e) { $("err").textContent = e.message; } }
+
+async function loadHealth() {
+  const h = await get("/api/health"); kv($("health"), h);
+  $("hstatus").textContent = h.status.toUpperCase(); $("hstatus").className = h.status === "ok" ? "ok" : "warn";
+}
+async function loadConfig() {
+  const c = await get("/api/system/config"); kv($("config"), c.settings); kv($("risk"), c.risk_limits);
+}
+async function loadSys() { kv($("sys"), await get("/api/system/info")); }
+async function loadEnv(network) {
+  $("env").innerHTML = "<tr><td>running…</td></tr>";
+  const rows = await get(`/api/system/env-check?network=${network}`);
+  $("env").innerHTML = rows.map(c => `<tr><td class="${c.status}">${c.status.toUpperCase()}</td>
+    <td>${esc(c.name)}</td><td>${esc(c.detail)}</td></tr>`).join("");
+}
+async function loadAudit() {
+  const rows = await get("/api/system/audit?limit=50");
+  $("audit").innerHTML = rows.map(r => `<tr><td>${esc(r.ts)}</td><td>${esc(r.actor)}</td>
+    <td class="${r.level === "info" ? "" : r.level}">${esc(r.action)}</td><td>${esc(JSON.stringify(r.details))}</td></tr>`).join("");
+}
+$("btnEnv").onclick = () => safe(() => loadEnv(false));
+$("btnEnvNet").onclick = () => safe(() => loadEnv(true));
+$("btnAudit").onclick = () => safe(loadAudit);
+safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadAudit(); });
+setInterval(() => safe(loadHealth), 15000);
+</script>
+</body>
+</html>
