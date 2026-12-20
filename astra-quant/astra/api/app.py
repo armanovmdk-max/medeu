@@ -26,9 +26,17 @@ async def lifespan(app: FastAPI):
     setup_logging(settings.resolved_log_dir, settings.log_level)
     init_engine(settings.resolved_database_url)
     tables = create_schema()
+    from astra.data.registry import build_adapters
+    from astra.data.service import MarketDataService
+    from astra.data.streams import StreamManager
+
+    app.state.market_data = MarketDataService(build_adapters(settings))
+    app.state.streams = StreamManager(app.state.market_data)
     audit.audit("system_start", details={"version": astra.__version__, "tables": len(tables),
                                          "trading_mode": settings.trading_mode})
     yield
+    await app.state.streams.stop_all()
+    await app.state.market_data.aclose()
     audit.audit("system_stop")
 
 
@@ -55,9 +63,10 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"error": "internal_error",
                                                       "detail": type(exc).__name__})
 
-    from astra.api.routes import system
+    from astra.api.routes import data, system
 
     app.include_router(system.router)
+    app.include_router(data.router)
     app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
     return app
 

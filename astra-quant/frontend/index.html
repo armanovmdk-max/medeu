@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ASTRA QUANT — System Status</title>
+<title>ASTRA QUANT — System &amp; Data</title>
 <style>
   :root { --bg:#0b0f14; --panel:#121821; --line:#1f2a36; --text:#d6dee8; --mute:#7d8a99;
           --ok:#2ecc71; --warn:#f1c40f; --fail:#e74c3c; --accent:#4aa3ff; }
@@ -23,6 +23,8 @@
   .ok { color:var(--ok); } .warn { color:var(--warn); } .fail { color:var(--fail); } .skip { color:var(--mute); }
   button { background:transparent; color:var(--accent); border:1px solid var(--accent); padding:4px 12px;
            border-radius:3px; cursor:pointer; font:inherit; margin-right:6px; }
+  select, input { background:#0b0f14; color:var(--text); border:1px solid var(--line); padding:4px 6px; border-radius:3px; font:inherit; }
+  form { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
   button:hover { background:#4aa3ff22; }
   .wide { grid-column:1/-1; }
   #err { color:var(--fail); }
@@ -40,6 +42,23 @@
   <section><h2>Configuration (read-only)</h2><table id="config"></table></section>
   <section><h2>Risk limits (locked at startup)</h2><table id="risk"></table></section>
   <section><h2>System</h2><table id="sys"></table></section>
+  <section class="wide"><h2>Data providers</h2>
+    <button id="btnHealth">Check all providers</button>
+    <table id="providers"></table></section>
+  <section class="wide"><h2>Market data</h2>
+    <form id="ingestForm">
+      <select id="fProv"><option>binance</option><option>kraken</option><option>twelvedata</option><option>alpaca</option></select>
+      <input id="fSym" value="BTC/USDT" size="10">
+      <select id="fTf"><option>1m</option><option>5m</option><option>15m</option><option>30m</option><option selected>1h</option><option>4h</option><option>1d</option></select>
+      <input id="fLim" type="number" value="200" min="1" max="1000" style="width:70px">
+      <button type="submit">Fetch &amp; store candles</button>
+      <button type="button" id="btnQuote">Get quote</button>
+      <button type="button" id="btnStream">Start stream</button>
+      <button type="button" id="btnStreamStop">Stop stream</button>
+    </form>
+    <table id="dataOut"></table>
+    <h2 style="margin-top:12px">Live streams</h2><table id="streams"></table>
+    <h2 style="margin-top:12px">Stored instruments</h2><table id="instruments"></table></section>
   <section class="wide"><h2>Environment check</h2>
     <button id="btnEnv">Run local check</button><button id="btnEnvNet">Run with network test</button>
     <table id="env"></table></section>
@@ -52,8 +71,9 @@ const kv = (el, obj) => { el.innerHTML = Object.entries(obj).map(([k,v]) =>
   `<tr><td>${esc(k)}</td><td>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join(""); };
 async function get(path) {
   const r = await fetch(path);
-  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
-  return r.json();
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`${path.split("?")[0]}: ${j.detail || "HTTP " + r.status}`);
+  return j;
 }
 async function safe(fn) { try { $("err").textContent = ""; await fn(); } catch (e) { $("err").textContent = e.message; } }
 
@@ -76,10 +96,52 @@ async function loadAudit() {
   $("audit").innerHTML = rows.map(r => `<tr><td>${esc(r.ts)}</td><td>${esc(r.actor)}</td>
     <td class="${r.level === "info" ? "" : r.level}">${esc(r.action)}</td><td>${esc(JSON.stringify(r.details))}</td></tr>`).join("");
 }
+async function post(path, body) {
+  const r = await fetch(path, {method: "POST", headers: {"content-type": "application/json"},
+                               body: body ? JSON.stringify(body) : undefined});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`${path}: ${j.detail || "HTTP " + r.status}`);
+  return j;
+}
+const statusClass = (s) => ({up: "ok", unconfigured: "skip", degraded: "warn", down: "fail"}[s] || "");
+async function loadProviders() {
+  const d = await get("/api/data/providers");
+  const last = Object.fromEntries(d.last_health.map(h => [h.provider, h]));
+  $("providers").innerHTML = d.providers.map(p => { const h = last[p.provider] || {};
+    return `<tr><td>${esc(p.provider)}</td><td class="${statusClass(h.status)}">${esc(h.status || (p.configured ? "not checked" : "unconfigured"))}</td>
+    <td>${esc(p.asset_classes.join(", "))}</td><td>${p.websocket ? "REST + WS" : "REST"}</td>
+    <td>${h.latency_ms != null ? esc(h.latency_ms) + " ms" : ""}</td><td>${esc(h.checked_at || "")}</td>
+    <td>${esc(h.error || "")}</td></tr>`; }).join("");
+}
+async function loadStreams() {
+  const s = await get("/api/data/streams");
+  $("streams").innerHTML = Object.values(s).map(v => `<tr><td>${esc(v.provider)}</td>
+    <td class="${v.connected ? "ok" : "warn"}">${v.connected ? "connected" : "connecting"}</td>
+    <td>recv ${v.received} / stored ${v.stored} / rejected ${v.rejected}</td>
+    <td>${esc(Object.values(v.latest).map(q => `${q.symbol} ${q.bid ?? ""}/${q.ask ?? ""}`).join("  "))}</td>
+    <td>${esc(v.error || "")}</td></tr>`).join("") || "<tr><td>no streams</td></tr>";
+}
+async function loadInstruments() {
+  const rows = await get("/api/data/instruments");
+  $("instruments").innerHTML = rows.map(i => `<tr><td>${esc(i.provider)}</td><td>${esc(i.symbol)}</td>
+    <td>${esc(i.asset_class)}</td><td>${esc(i.provider_symbol)}</td></tr>`).join("") || "<tr><td>none yet</td></tr>";
+}
+const form = () => ({provider: $("fProv").value, symbol: $("fSym").value.trim(), timeframe: $("fTf").value,
+                     limit: Number($("fLim").value)});
+$("ingestForm").onsubmit = (e) => { e.preventDefault(); safe(async () => {
+  kv($("dataOut"), {status: "fetching…"}); kv($("dataOut"), await post("/api/data/candles/ingest", form()));
+  await loadInstruments(); }); };
+$("btnQuote").onclick = () => safe(async () => { const f = form();
+  kv($("dataOut"), await get(`/api/data/quote?provider=${encodeURIComponent(f.provider)}&symbol=${encodeURIComponent(f.symbol)}`)); });
+$("btnStream").onclick = () => safe(async () => { const f = form();
+  await post("/api/data/streams/start", {provider: f.provider, symbols: f.symbol.split(",").map(x => x.trim())}); await loadStreams(); });
+$("btnStreamStop").onclick = () => safe(async () => { await post(`/api/data/streams/stop?provider=${form().provider}`); await loadStreams(); });
+$("btnHealth").onclick = () => safe(async () => { await post("/api/data/providers/health"); await loadProviders(); });
+setInterval(() => safe(loadStreams), 3000);
 $("btnEnv").onclick = () => safe(() => loadEnv(false));
 $("btnEnvNet").onclick = () => safe(() => loadEnv(true));
 $("btnAudit").onclick = () => safe(loadAudit);
-safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadAudit(); });
+safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadProviders(); await loadStreams(); await loadInstruments(); await loadAudit(); });
 setInterval(() => safe(loadHealth), 15000);
 </script>
 </body>

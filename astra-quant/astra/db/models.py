@@ -299,6 +299,20 @@ class ProviderHealth(Base):
     checked_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
 
 
+class MacroObservation(Base):
+    """Macro-economic series values (FRED). Missing values are stored as NULL."""
+
+    __tablename__ = "macro_observations"
+    __table_args__ = (UniqueConstraint("series_id", "date", name="uq_macro_obs"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    series_id: Mapped[str] = mapped_column(String(32), index=True)
+    date: Mapped[datetime] = mapped_column(UTCDateTime)
+    value: Mapped[Decimal | None] = mapped_column(PRICE)
+    source: Mapped[str] = mapped_column(String(64))
+    fetched_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
+
+
 class SystemState(Base):
     """Small key/value store for persistent switches (e.g. the kill switch)."""
 
@@ -311,5 +325,5 @@ class SystemState(Base):
 
 ALL_TABLES = [m.__tablename__ for m in (
     Instrument, Candle, Quote, Signal, AgentRun, Strategy, Order, Position, Trade,
-    PortfolioSnapshot, RiskEvent, AuditLog, ProviderHealth, SystemState,
+    PortfolioSnapshot, RiskEvent, AuditLog, ProviderHealth, MacroObservation, SystemState,
 )]

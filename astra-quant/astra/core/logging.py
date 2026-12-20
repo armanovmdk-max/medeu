@@ -58,6 +58,8 @@ def setup_logging(log_dir: Path, level: str = "INFO") -> None:
     console.setFormatter(JsonFormatter())
     root.addHandler(file_handler)
     root.addHandler(console)
+    # httpx logs full URLs at INFO; FRED requires its key in the query string.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     _configured = True
 
 

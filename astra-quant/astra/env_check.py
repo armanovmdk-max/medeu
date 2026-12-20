@@ -34,7 +34,8 @@ REQUIRED_PACKAGES = [
 
 # Public endpoints that answer without a key; used only to test reachability.
 PROVIDER_ENDPOINTS = {
-    "binance": "https://api.binance.com/api/v3/ping",
+    "binance": "https://data-api.binance.vision/api/v3/ping",
+    "binance(api.binance.com)": "https://api.binance.com/api/v3/ping",
     "kraken": "https://api.kraken.com/0/public/Time",
     "twelvedata": "https://api.twelvedata.com/time_series?symbol=AAPL&interval=1day&outputsize=1",
     "alpaca": "https://data.alpaca.markets/v2/stocks/AAPL/bars/latest",
@@ -154,6 +155,11 @@ def _network() -> list[Check]:
         try:
             r = httpx.get(url, timeout=8.0)
             ms = (time.perf_counter() - t0) * 1000
+            if r.status_code == 451:
+                # Legal/region block by the provider itself: the host answers but refuses service.
+                out.append(Check(f"net:{prov}", "warn",
+                                 f"HTTP 451 in {ms:.0f} ms — provider refuses this region"))
+                continue
             # 401/403 from the provider still proves the host is reachable.
             reachable = r.status_code < 500
             note = "" if r.status_code < 400 else " (reachable; endpoint requires an API key)"

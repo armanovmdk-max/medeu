@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     paper_starting_equity: float = Field(100_000.0, gt=0)
     base_currency: str = "USD"
 
+    # Provider endpoints. data-api.binance.vision is Binance's official public
+    # market-data host (api.binance.com answers HTTP 451 in some regions).
+    binance_base_url: str = "https://data-api.binance.vision"
+    binance_ws_url: str = "wss://data-stream.binance.vision"
+    alpaca_feed: Literal["iex", "sip"] = "iex"
+    twelvedata_rate_per_min: int = Field(8, ge=1, le=1000)
+
     # Provider credentials (never returned by the API, never logged).
     twelvedata_api_key: SecretStr | None = None
     alpaca_api_key_id: SecretStr | None = None

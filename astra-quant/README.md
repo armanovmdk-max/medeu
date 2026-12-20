@@ -12,12 +12,12 @@
 | Этап | Статус |
 |---|---|
 | Phase 1 — Project Foundation | ✅ готово ([отчёт](docs/PHASE1_REPORT.md)) |
-| Phase 2 — Data Infrastructure | ⏳ |
+| Phase 2 — Data Infrastructure | ✅ готово ([отчёт](docs/PHASE2_REPORT.md)) |
 | Phase 3 — Agent Engine | ⏳ |
 | Phase 4 — Quant Analytics | ⏳ |
 | Phase 5 — Risk Engine | ⏳ |
 | Phase 6 — Paper Trading | ⏳ |
-| Phase 7 — Dashboard | ⏳ (сейчас есть страница состояния системы) |
+| Phase 7 — Dashboard | ⏳ (сейчас есть страница состояния системы и данных) |
 | Phase 8 — Testing and Validation | ⏳ |
 
 ## Запуск на Windows
@@ -71,6 +71,37 @@ copy .env.example .env
 python -m astra.cli init-db
 python -m astra.cli serve
 ```
+
+## Рыночные данные (Phase 2)
+
+| Провайдер | Рынки | Ключ | REST | WebSocket |
+|---|---|---|---|---|
+| Binance | крипта | не нужен | ✅ | ✅ bookTicker |
+| Kraken | крипта | не нужен | ✅ | ✅ ticker v2 |
+| Twelve Data | Forex, акции, ETF, сырьё | нужен | ✅ | — (только на платных тарифах) |
+| Alpaca | акции и ETF США (IEX) | нужен | ✅ | ✅ quotes |
+| FRED | макроэкономика | нужен | ✅ | — |
+
+Binance по умолчанию работает через `data-api.binance.vision` — официальный хост Binance для публичных рыночных данных. `api.binance.com` из некоторых стран отвечает HTTP 451.
+
+Команды:
+```powershell
+.\.venv\Scripts\python.exe -m astra.cli health                          # проверить всех провайдеров
+.\.venv\Scripts\python.exe -m astra.cli fetch binance BTC/USDT 1h --limit 500
+.\.venv\Scripts\python.exe -m astra.cli fetch twelvedata EUR/USD 4h
+.\.venv\Scripts\python.exe -m astra.cli quote kraken BTC/USD
+.\.venv\Scripts\python.exe -m astra.cli macro FEDFUNDS --limit 24
+.\.venv\Scripts\python.exe -m pytest -m live                            # тесты против реальных API
+```
+
+Символы пишутся в едином формате: `BTC/USDT`, `EUR/USD`, `XAU/USD`, `AAPL`. Адаптер сам переводит их в формат провайдера (например, `BTC/USD` → `XBTUSD` для Kraken).
+
+Таймфреймы: `1m 5m 15m 30m 1h 4h 1d`.
+
+Как обрабатываются данные:
+- **Валидация.** Отклоняются свечи с нарушенным OHLC (high < low и т. п.), неположительными ценами, отрицательным объёмом, временем в будущем, дубликаты и ещё не закрытая текущая свеча. Каждая причина попадает в отчёт. Данные никогда не «чинятся» и не дополняются.
+- **Источник.** У каждой свечи и котировки сохраняется, откуда она пришла (`binance:/api/v3/klines` и т. п.). Для котировки также указано, чьё это время: биржи (`exchange`) или момент получения (`received`), если провайдер время не передаёт.
+- **Устойчивость.** Для каждого провайдера свой лимит запросов, повторы с экспоненциальной задержкой на 429/5xx, кеш, автоматическое переподключение WebSocket. Сбой одного провайдера не влияет на остальных.
 
 ## Настройка `.env`
 
