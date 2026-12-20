@@ -47,8 +47,11 @@ def get_engine() -> Engine:
 def create_schema() -> list[str]:
     from astra.db import models  # noqa: F401  (register models)
 
+    from astra.db.migrate import add_missing_columns
+
     engine = get_engine()
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)
     return sorted(Base.metadata.tables.keys())
 
 

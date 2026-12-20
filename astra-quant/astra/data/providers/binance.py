@@ -63,6 +63,17 @@ class BinanceAdapter(ProviderAdapter):
                                dec(data["askPrice"], self.name, "ask"), None, utc_now(), "received",
                                f"{self.name}:/api/v3/ticker/bookTicker")
 
+    async def fetch_agg_trades(self, symbol: str, limit: int = 1000) -> list[dict]:
+        """Recent aggregated trades: price, qty, time and which side was the
+        aggressor (isBuyerMaker=True means a seller hit the bid)."""
+        spec = self.instrument(symbol)
+        data, _ = await self._require().get_json("/api/v3/aggTrades",
+                                                 {"symbol": spec.provider_symbol, "limit": min(limit, 1000)})
+        if not isinstance(data, list):
+            raise ProviderError(self.name, f"unexpected aggTrades payload: {str(data)[:200]}")
+        return [{"price": dec(t["p"], self.name, "price"), "qty": dec(t["q"], self.name, "qty"),
+                 "time": from_ms(t["T"]), "aggressor": "sell" if t["m"] else "buy"} for t in data]
+
     async def stream_quotes(self, symbols: list[str]) -> AsyncIterator[NormalizedQuote]:
         specs = {self.instrument(s).provider_symbol: self.instrument(s) for s in symbols}
         streams = "/".join(f"{p.lower()}@bookTicker" for p in specs)

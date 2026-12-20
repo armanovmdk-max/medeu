@@ -32,10 +32,24 @@ async def lifespan(app: FastAPI):
 
     app.state.market_data = MarketDataService(build_adapters(settings))
     app.state.streams = StreamManager(app.state.market_data)
+    from astra.agents.engine import AgentEngine
+    from astra.agents.registry import build_agents
+    from astra.ai.provider import build_ai
+
+    app.state.ai = build_ai(settings)
+    app.state.agents = AgentEngine(build_agents(), settings, get_risk_limits(),
+                                   market=app.state.market_data, ai=app.state.ai)
+    if settings.agent_cycle_interval_min:
+        app.state.agents.start_scheduler(settings.agent_cycle_interval_min)
     audit.audit("system_start", details={"version": astra.__version__, "tables": len(tables),
                                          "trading_mode": settings.trading_mode})
     yield
+    app.state.agents.stop_scheduler()
+    task = getattr(app.state, "cycle_task", None)
+    if task and not task.done():
+        task.cancel()
     await app.state.streams.stop_all()
+    await app.state.ai.aclose()
     await app.state.market_data.aclose()
     audit.audit("system_stop")
 
@@ -63,10 +77,12 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"error": "internal_error",
                                                       "detail": type(exc).__name__})
 
-    from astra.api.routes import data, system
+    from astra.api.routes import agents, data, system
 
     app.include_router(system.router)
     app.include_router(data.router)
+    app.include_router(agents.router)
+    app.include_router(agents.signals_router)
     app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
     return app
 

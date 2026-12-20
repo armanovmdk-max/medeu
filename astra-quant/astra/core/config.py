@@ -69,6 +69,22 @@ class Settings(BaseSettings):
     alpaca_feed: Literal["iex", "sip"] = "iex"
     twelvedata_rate_per_min: int = Field(8, ge=1, le=1000)
 
+    # Agent engine. Universe entries are provider:SYMBOL:timeframe.
+    universe: str = (
+        "binance:BTC/USDT:1h,binance:ETH/USDT:1h,binance:SOL/USDT:1h,binance:BNB/USDT:1h,"
+        "binance:XRP/USDT:1h,binance:BTC/USDT:4h,binance:ETH/USDT:4h,kraken:BTC/USD:1h,"
+        "kraken:ETH/USD:1h,twelvedata:EUR/USD:1h,twelvedata:GBP/USD:1h,twelvedata:USD/JPY:1h,"
+        "twelvedata:XAU/USD:4h,alpaca:SPY:1h,alpaca:QQQ:1h,alpaca:AAPL:1h,alpaca:NVDA:1h"
+    )
+    macro_series: str = "FEDFUNDS,DGS10,DGS2,T10Y2Y,VIXCLS,DTWEXBGS"
+    agent_refresh_data: bool = True
+    agent_history_bars: int = Field(1000, ge=100, le=1000)
+    agent_min_bars: int = Field(250, ge=100, le=1000)
+    agent_cycle_interval_min: int = Field(0, ge=0, le=1440)  # 0 = scheduler off
+    backtest_min_trades: int = Field(10, ge=1)
+    backtest_min_profit_factor: float = Field(1.1, gt=0)
+    backtest_max_drawdown_pct: float = Field(25.0, gt=0, le=100)
+
     # Provider credentials (never returned by the API, never logged).
     twelvedata_api_key: SecretStr | None = None
     alpaca_api_key_id: SecretStr | None = None
@@ -95,6 +111,21 @@ class Settings(BaseSettings):
         return None if v in ("", None) else v
 
     # ----- derived values -------------------------------------------------
+    def universe_items(self) -> list[tuple[str, str, str]]:
+        items = []
+        for raw in self.universe.split(","):
+            raw = raw.strip()
+            if not raw:
+                continue
+            parts = raw.split(":")
+            if len(parts) != 3:
+                raise ValueError(f"universe entry {raw!r} must be provider:SYMBOL:timeframe")
+            items.append((parts[0].strip().lower(), parts[1].strip().upper(), parts[2].strip()))
+        return items
+
+    def macro_series_list(self) -> list[str]:
+        return [x.strip().upper() for x in self.macro_series.split(",") if x.strip()]
+
     @property
     def resolved_database_url(self) -> str:
         """Make relative SQLite paths relative to the project root, so the app
