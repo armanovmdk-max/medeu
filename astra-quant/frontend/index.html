@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASTRA QUANT — Terminal</title>
+<link rel="stylesheet" href="/css/terminal.css">
+<script src="/vendor/lightweight-charts/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span>ASTRA QUANT</div>
+    <span class="badge-paper" title="Real order execution is disabled in this build">PAPER TRADING ONLY</span>
+    <span id="ksTop" class="badge-ks" style="display:none">KILL SWITCH ACTIVE</span>
+    <div class="spacer"></div>
+    <div class="tick">EQUITY <b id="tEquity">–</b></div>
+    <div class="tick">DAY <b id="tDay">–</b></div>
+    <div class="tick">DD <b id="tDD">–</b></div>
+    <div class="tick">POS <b id="tPos">–</b></div>
+    <div class="tick">AGENTS <b id="tAgents">–</b></div>
+    <div class="tick"><span id="tHealth" class="dim">●</span> <b id="tClock">–</b> UTC</div>
+  </header>
+  <nav class="sidebar" id="nav"></nav>
+  <main id="view"></main>
+  <footer class="statusbar">
+    <span id="sbVersion">–</span>
+    <span id="sbDb">db –</span>
+    <span id="sbMonitor">monitor –</span>
+    <span id="sbScheduler">scheduler –</span>
+    <span class="right attribution">Charts: <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView Lightweight Charts™</a> © TradingView, Inc.</span>
+  </footer>
+</div>
+<div id="toasts"></div>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

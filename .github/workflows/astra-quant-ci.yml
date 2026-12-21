@@ -1,0 +1,65 @@
+name: astra-quant CI
+
+on:
+  push:
+    paths: ["astra-quant/**", ".github/workflows/astra-quant-ci.yml"]
+  pull_request:
+    paths: ["astra-quant/**", ".github/workflows/astra-quant-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: astra-quant
+    env:
+      ASTRA_TRADING_MODE: paper
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: astra-quant/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff
+      - name: Lint (pyflakes + syntax)
+        run: ruff check --select F,E9 astra tests
+      - name: Unit, integration and end-to-end tests (offline)
+        run: python -m pytest -q -rs
+
+  ui-smoke:
+    name: dashboard smoke (headless Chromium)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: astra-quant
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: astra-quant/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          npm install -g playwright@1
+          playwright install --with-deps chromium
+      - name: Open all 15 sections
+        run: python -m pytest -m ui -o addopts="" -q -rs
