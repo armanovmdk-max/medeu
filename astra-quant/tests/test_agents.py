@@ -119,10 +119,9 @@ async def test_full_cycle_offline(market_db):
     st = {k: v["status"] for k, v in out["agents"].items()}
     assert len(st) == 16
     for ok in ("market_scanner", "technical_analyst", "quant_researcher", "whale_tracker", "crypto_analyst",
-               "sentiment_agent", "strategy_builder", "backtest_agent", "commander", "auditor"):
+               "sentiment_agent", "strategy_builder", "backtest_agent", "risk_manager", "commander", "auditor"):
         assert st[ok] == "ok", (ok, out["agents"][ok]["reason"])
-    for blk in ("macro_analyst", "forex_analyst", "equity_analyst", "fundamental_analyst", "risk_manager",
-                "execution_agent"):
+    for blk in ("macro_analyst", "forex_analyst", "equity_analyst", "fundamental_analyst", "execution_agent"):
         assert st[blk] == "blocked" and out["agents"][blk]["reason"], blk
     scan = e.last_ctx.out("market_scanner")
     by_key = {i["key"]: i for i in scan["items"]}
@@ -170,13 +169,19 @@ async def test_signal_path_reproducible(market_db, monkeypatch):
     assert out["audit"]["passed"]
     with session_scope() as s:
         stored = {x.id: x.status for x in s.scalars(select(Signal))}
-    assert stored == bt
+    risk = e.last_ctx.out("risk_manager")["decisions"]
+    assert {d["signal_id"] for d in risk} == {k for k, v in bt.items() if v == "validated"}
+    expect = {k: v if v != "validated" else
+              ("risk_approved" if next(d for d in risk if d["signal_id"] == k)["approved"] else "risk_rejected")
+              for k, v in bt.items()}
+    assert stored == expect
     for r in e.last_ctx.out("backtest_agent")["results"]:
         assert len(r["lab_run_ids"]) == 2 and r["walk_forward"]["folds"] == 4
     with session_scope() as s:
         kinds = sorted((x.kind, x.signal_id is not None) for x in s.scalars(select(BacktestRun)))
     assert kinds == [("single", True)] * 3 + [("walk_forward", True)] * 3
-    assert "risk" in out["agents"]["risk_manager"]["reason"].lower()
+    assert out["agents"]["risk_manager"]["status"] == "ok"
+    assert "Phase 6" in out["agents"]["execution_agent"]["reason"]
 
     out2 = await e.run_cycle()
     sigs2 = e.last_ctx.out("strategy_builder")["signals"]

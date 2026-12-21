@@ -23,6 +23,8 @@ def _sqlite_pragmas(dbapi_conn, _record) -> None:
 
 def init_engine(url: str) -> Engine:
     global _engine, _SessionLocal
+    import astra.risk.guard  # noqa: F401  (registers the order guard; must exist before any order insert)
+
     if _engine is not None:
         _engine.dispose()
     kwargs: dict = {"future": True}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ASTRA QUANT — System, Data, Agents &amp; Strategy Lab</title>
+<title>ASTRA QUANT — System, Data, Agents, Strategy Lab &amp; Risk</title>
 <style>
   :root { --bg:#0b0f14; --panel:#121821; --line:#1f2a36; --text:#d6dee8; --mute:#7d8a99;
           --ok:#2ecc71; --warn:#f1c40f; --fail:#e74c3c; --accent:#4aa3ff; }
@@ -27,6 +27,10 @@
   form { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
   button:hover { background:#4aa3ff22; }
   .wide { grid-column:1/-1; }
+  .bar { height:8px; background:#1f2a36; border-radius:4px; overflow:hidden; min-width:160px; }
+  .bar > div { height:100%; }
+  .ks-on { color:#fff; background:var(--fail); border-color:var(--fail); }
+  button.danger { color:var(--fail); border-color:var(--fail); }
   #err { color:var(--fail); }
 </style>
 </head>
@@ -35,6 +39,7 @@
   <h1>ASTRA QUANT</h1>
   <span class="badge paper">PAPER TRADING ONLY</span>
   <span id="hstatus" class="skip">…</span>
+  <span id="ksBadge" class="badge" style="display:none"></span>
   <span id="err"></span>
 </header>
 <main>
@@ -71,6 +76,29 @@
     <table id="dataOut"></table>
     <h2 style="margin-top:12px">Live streams</h2><table id="streams"></table>
     <h2 style="margin-top:12px">Stored instruments</h2><table id="instruments"></table></section>
+  <section class="wide"><h2>Risk Control — independent Risk Engine (priority over all agents)</h2>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+      <strong>Kill switch:</strong> <span id="ksState" class="skip">…</span>
+      <input id="ksReason" placeholder="reason (required)" size="28">
+      <button id="btnKsOn" class="danger">Activate kill switch</button>
+      <button id="btnKsOff">Deactivate…</button>
+      <button id="btnRisk">Refresh</button>
+    </div>
+    <table id="riskUse"></table>
+    <h2 style="margin-top:12px">Paper portfolio</h2><table id="riskPf"></table>
+    <h2 style="margin-top:12px">What-if check (nothing is stored; cannot be used for an order)</h2>
+    <form id="riskCheck">
+      <input id="rcProv" value="binance" size="9"><input id="rcSym" value="BTC/USDT" size="10">
+      <select id="rcAc"><option>crypto</option><option>forex</option><option>stock</option><option>etf</option><option>commodity</option></select>
+      <select id="rcDir"><option>long</option><option>short</option></select>
+      <label class="skip">entry <input id="rcEntry" type="number" step="any" style="width:100px"></label>
+      <label class="skip">stop <input id="rcStop" type="number" step="any" style="width:100px"></label>
+      <label class="skip">target <input id="rcTp" type="number" step="any" style="width:100px"></label>
+      <button type="submit">Check</button>
+    </form>
+    <table id="riskCheckOut"></table>
+    <h2 style="margin-top:12px">Decisions</h2><table id="riskDecisions"></table>
+    <h2 style="margin-top:12px">Risk events</h2><table id="riskEvents"></table></section>
   <section class="wide"><h2>Strategy Lab — backtest · optimisation · walk-forward (stored candles only)</h2>
     <form id="labForm">
       <select id="lKind"><option value="single">single backtest</option><option value="optimization">grid optimisation</option>
@@ -219,7 +247,7 @@ async function loadSignals() {
 async function pollCycle() {
   const busy = await loadAgents();
   if (busy) { setTimeout(() => safe(pollCycle), 1500); return; }
-  await loadCycle(); await loadSignals(); await loadInstruments();
+  await loadCycle(); await loadSignals(); await loadInstruments(); await loadRisk();
 }
 $("btnCycle").onclick = () => safe(async () => { await post("/api/agents/cycle"); await pollCycle(); });
 $("schedSel").onchange = () => safe(async () => {
@@ -308,10 +336,56 @@ $("labForm").onsubmit = (e) => { e.preventDefault(); safe(async () => {
     await new Promise(r => setTimeout(r, 700));
   }
   await loadRuns(); }); };
+const pctBar = (v) => { const x = Math.min(100, Math.max(0, v || 0));
+  const c = x >= 80 ? "var(--fail)" : x >= 50 ? "var(--warn)" : "var(--ok)";
+  return `<div class="bar"><div style="width:${x}%;background:${c}"></div></div>`; };
+async function loadRisk() {
+  const r = await get("/api/risk/status");
+  const ks = r.kill_switch;
+  $("ksState").className = ks.active ? "fail" : "ok";
+  $("ksState").textContent = ks.active ? `ACTIVE since ${ks.since} by ${ks.actor}: ${ks.reason}` : "off";
+  $("ksBadge").style.display = ks.active ? "" : "none";
+  $("ksBadge").className = "badge ks-on"; $("ksBadge").textContent = "KILL SWITCH ACTIVE";
+  const L = r.limits, P = r.portfolio, U = r.utilization_pct;
+  const rows = [["daily loss", `${P.day_pnl_pct}% of −${L.max_daily_loss_pct}%`, U.daily_loss],
+    ["drawdown", `${P.drawdown_pct}% of −${L.max_drawdown_pct}%`, U.drawdown],
+    ["total open risk", `${P.open_risk_pct}% of ${L.max_total_risk_pct}%`, U.total_risk],
+    ["gross exposure", `${P.gross_exposure_pct}% of ${L.max_gross_exposure_pct}%`, U.gross_exposure],
+    ["open positions", `${P.open_positions} of ${L.max_open_positions}`, U.open_positions]];
+  $("riskUse").innerHTML = rows.map(([k, t, u]) => `<tr><td>${esc(k)}</td><td>${pctBar(u)}</td><td>${esc(u)}% used</td><td>${esc(t)}</td></tr>`).join("")
+    + `<tr><td>per trade</td><td colspan="3">risk ${esc(L.max_risk_per_trade_pct)}% · notional ≤ ${esc(L.max_position_notional_pct)}% · stop ≤ ${esc(L.max_stop_distance_pct)}% · ≤ ${esc(L.max_correlated_positions)} correlated (ρ ≥ ${esc(L.correlation_threshold)}) · approval valid ${esc(L.decision_ttl_min)} min · stop-loss mandatory</td></tr>`;
+  kv($("riskPf"), {equity: P.equity, cash: P.cash, peak_equity: P.peak_equity, day_start_equity: P.day_start_equity,
+    positions: r.positions.length ? r.positions.map(p => `${p.provider}:${p.symbol} ${p.direction} ${p.quantity} @${p.entry} mark ${p.mark} SL ${p.stop_loss} risk ${p.risk}`).join(" | ") : "none (paper broker arrives in Phase 6)",
+    warnings: P.warnings.join("; ") || "none", breaches: r.breaches.map(b => b.message).join("; ") || "none"});
+  const ds = await get("/api/risk/decisions?limit=30");
+  $("riskDecisions").innerHTML = ds.map(d => `<tr><td>#${d.id}</td><td>${esc(d.created_at.slice(0, 19))}</td>
+    <td>${esc(d.provider)}:${esc(d.symbol)} ${esc(d.direction)}</td><td class="${d.approved ? "ok" : "fail"}">${d.approved ? "APPROVED" : "REJECTED"}</td>
+    <td>${d.approved ? `qty ${esc(d.quantity)} · risk ${esc(d.risk_pct)}% · ${d.usable ? "usable" : d.consumed_at ? "used" : "expired"}` : ""}</td>
+    <td>${esc(d.checks.filter(c => c.blocking && !c.passed).map(c => c.message).join("; "))}</td><td>${esc(d.actor)}${d.signal_id ? " · signal " + d.signal_id : ""}</td></tr>`).join("")
+    || "<tr><td>no decisions yet — the Risk Manager evaluates backtest-validated signals each cycle</td></tr>";
+  const ev = await get("/api/risk/events?limit=30");
+  $("riskEvents").innerHTML = ev.map(e => `<tr><td>${esc(e.ts.slice(0, 19))}</td><td class="${e.severity === "critical" ? "fail" : "warn"}">${esc(e.severity)}</td>
+    <td>${esc(e.rule)}</td><td>${esc(e.message)}</td></tr>`).join("") || "<tr><td>no risk events</td></tr>";
+}
+$("btnRisk").onclick = () => safe(loadRisk);
+$("btnKsOn").onclick = () => safe(async () => {
+  const reason = $("ksReason").value.trim(); if (reason.length < 3) throw new Error("enter a reason for the kill switch");
+  await post("/api/risk/kill-switch", {action: "activate", reason}); await loadRisk(); });
+$("btnKsOff").onclick = () => safe(async () => {
+  const reason = $("ksReason").value.trim(); if (reason.length < 3) throw new Error("enter a reason for deactivating");
+  const confirm = prompt("Deactivating the kill switch re-allows new paper positions. Type RESUME to confirm.");
+  if (confirm === null) return;
+  await post("/api/risk/kill-switch", {action: "deactivate", reason, confirm}); await loadRisk(); });
+$("riskCheck").onsubmit = (e) => { e.preventDefault(); safe(async () => {
+  const num = (id) => $(id).value === "" ? null : Number($(id).value);
+  const d = await post("/api/risk/check", {provider: $("rcProv").value.trim(), symbol: $("rcSym").value.trim(),
+    asset_class: $("rcAc").value, direction: $("rcDir").value, entry: num("rcEntry"), stop_loss: num("rcStop"), take_profit: num("rcTp")});
+  $("riskCheckOut").innerHTML = `<tr><td>result</td><td class="${d.approved ? "ok" : "fail"}">${d.approved ? `would be APPROVED: qty ${d.quantity}, notional ${d.notional}, risk ${d.risk_amount} (${d.risk_pct}%), binding cap ${d.sizing.binding_cap}` : "would be REJECTED"}</td></tr>`
+    + d.checks.map(c => `<tr><td class="${c.passed ? "ok" : "fail"}">${c.passed ? "PASS" : "FAIL"} ${esc(c.rule)}</td><td>${esc(c.message)}</td></tr>`).join(""); }); };
 $("btnEnv").onclick = () => safe(() => loadEnv(false));
 $("btnEnvNet").onclick = () => safe(() => loadEnv(true));
 $("btnAudit").onclick = () => safe(loadAudit);
-safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadAgents(); await loadCycle(); await loadSignals(); await loadProviders(); await loadStreams(); await loadInstruments(); await loadTemplates(); await loadRuns(); await loadAudit(); });
+safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadAgents(); await loadCycle(); await loadSignals(); await loadProviders(); await loadStreams(); await loadInstruments(); await loadRisk(); await loadTemplates(); await loadRuns(); await loadAudit(); });
 setInterval(() => safe(loadHealth), 15000);
 </script>
 </body>

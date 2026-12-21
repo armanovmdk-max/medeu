@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -12,7 +13,7 @@ from astra.agents.context import CycleContext, UniverseItem
 from astra.agents.impl.analysts import technical_snapshot
 from astra.ai.provider import AIResponseError, AIUnavailable
 from astra.core.safety import assert_paper_mode
-from astra.db.models import Order, Signal
+from astra.db.models import Order, RiskDecision, Signal
 from astra.db.session import session_scope
 from astra.services.audit import audit
 
@@ -21,21 +22,52 @@ class EmptyOutput(BaseModel):
     pass
 
 
+class RiskOutput(BaseModel):
+    portfolio: dict[str, Any]
+    kill_switch: dict[str, Any]
+    decisions: list[dict[str, Any]]
+
+
 class RiskManager(Agent):
     id = "risk_manager"
     name = "Risk Manager"
-    description = "Submits validated signals to the independent Risk Engine for sizing and approval."
-    responsibilities = ["Position sizing from risk per trade and stop distance",
-                        "Daily loss, drawdown, total risk and correlation limits",
-                        "Honour the kill switch; the Risk Engine overrides every agent"]
+    description = ("Submits backtest-validated signals to the independent Risk Engine, which sizes them "
+                   "and approves or rejects them. The agent cannot override the engine.")
+    responsibilities = ["Run the breach monitor (daily loss, drawdown -> automatic kill switch)",
+                        "Position sizing from risk per trade and stop distance, capped by notional and exposure",
+                        "Daily loss, drawdown, total risk, open positions and correlation limits",
+                        "Store every decision with all rule results; honour the kill switch"]
     requires = ("backtest_agent",)
-    Output = EmptyOutput
+    uses = ("strategy_builder", "market_scanner")
+    Output = RiskOutput
 
     async def execute(self, ctx: CycleContext) -> dict:
+        from astra.risk import service
+        from astra.risk.engine import Proposal
+
+        st = await asyncio.to_thread(service.monitor, ctx.settings, ctx.risk_limits, self.id)
+        self.input("portfolio", st.summary())
         validated = [r for r in ctx.out("backtest_agent")["results"] if r["status"] == "validated"]
+        sigs = {x["signal_id"]: x for x in (ctx.out("strategy_builder") or {"signals": []})["signals"]}
+        scan = {i["key"]: i for i in (ctx.out("market_scanner") or {"items": []})["items"]}
         self.input("validated_signals", [r["signal_id"] for r in validated])
-        raise Blocked(f"Risk Engine is not available yet (Phase 5): {len(validated)} validated "
-                      "signal(s) stay unapproved; nothing can be sized or executed")
+        out = []
+        for r in validated:
+            sig = sigs[r["signal_id"]]
+            u = UniverseItem.parse(sig["key"])
+            p = Proposal(u.provider, u.symbol, (scan.get(sig["key"]) or {}).get("asset_class") or "crypto",
+                         sig["direction"], sig["entry"], sig["stop_loss"], sig["take_profit"], u.timeframe,
+                         r["signal_id"])
+            d = await asyncio.to_thread(service.assess, p, ctx.settings, ctx.risk_limits, f"agent:{self.id}")
+            out.append({"signal_id": r["signal_id"], "key": sig["key"], "decision_id": d["decision_id"],
+                        "approved": d["approved"], "quantity": d["quantity"], "risk_pct": d["risk_pct"],
+                        "reasons": d["reasons"]})
+            self.note(f"{sig['key']} {sig['direction']}: {'APPROVED qty ' + str(d['quantity']) if d['approved'] else 'rejected: ' + '; '.join(d['reasons'])}")
+        if st.kill_switch.get("active"):
+            self.note(f"kill switch active: {st.kill_switch.get('reason')}", "warning")
+        self.note(f"{sum(d['approved'] for d in out)}/{len(out)} validated signal(s) approved; "
+                  f"equity {st.equity:.2f}, day {st.day_pnl_pct:.2f}%, drawdown {st.drawdown_pct:.2f}%")
+        return {"portfolio": st.summary(), "kill_switch": st.kill_switch, "decisions": out}
 
 
 class ExecutionAgent(Agent):
@@ -49,7 +81,10 @@ class ExecutionAgent(Agent):
 
     async def execute(self, ctx: CycleContext) -> dict:
         assert_paper_mode()
-        raise Blocked("paper broker is not available yet (Phase 6)")
+        approved = [d for d in ctx.out("risk_manager")["decisions"] if d["approved"]]
+        self.input("approved_decisions", [d["decision_id"] for d in approved])
+        raise Blocked(f"paper broker is not available yet (Phase 6): {len(approved)} risk-approved "
+                      "decision(s) not executed; approvals expire unused")
 
 
 # ---------------------------------------------------------------- commander
@@ -119,8 +154,7 @@ class Commander(Agent):
             f"Regime: macro {market['macro_regime'] or 'unknown (no macro data)'}, "
             f"sentiment {market['sentiment'] or 'unknown'}",
             f"Signals: {n_cand} candidate(s), {len(opps)} passed backtest",
-            "No signal is risk-approved: " + (agents["risk_manager"]["reason"] or "risk manager did not run")
-            if agents["risk_manager"]["status"] != "ok" else "Risk manager ran",
+            _risk_point(agents, ctx.out("risk_manager")),
         ]
         if blocked:
             points.append("Blocked/failed agents: " + ", ".join(b["agent"] for b in blocked))
@@ -151,6 +185,15 @@ class AuditOutput(BaseModel):
     failures: int
 
 
+def _risk_point(agents: dict, rm: dict | None) -> str:
+    if agents["risk_manager"]["status"] != "ok" or not rm:
+        return "No signal is risk-approved: " + (agents["risk_manager"]["reason"] or "risk manager did not run")
+    pf, ks = rm["portfolio"], rm["kill_switch"]
+    return (f"Risk: {sum(d['approved'] for d in rm['decisions'])}/{len(rm['decisions'])} validated signal(s) "
+            f"approved; kill switch {'ON (' + str(ks.get('reason')) + ')' if ks.get('active') else 'off'}; "
+            f"paper equity {pf['equity']}, day {pf['day_pnl_pct']}%, drawdown {pf['drawdown_pct']}%")
+
+
 class Auditor(Agent):
     id = "auditor"
     name = "Auditor"
@@ -158,6 +201,7 @@ class Auditor(Agent):
     responsibilities = ["Every successful agent has an inputs fingerprint; blocked/failed ones a reason",
                         "Every signal has a stop on the correct side and a valid confidence",
                         "Recompute a technical snapshot and compare (reproducibility)",
+                        "Every opening order has a Risk Engine decision; the kill switch was honoured",
                         "Confirm paper mode and that no non-paper order exists"]
     uses = ALL_WORKERS + ("commander",)
     Output = AuditOutput
@@ -187,10 +231,26 @@ class Auditor(Agent):
         check("signals_sane", not bad, f"signals with bad stop/target/confidence: {bad or 'none'}")
 
         with session_scope() as s:
-            approved = s.scalar(select(func.count(Signal.id)).where(Signal.status.in_(("approved", "executed"))))
+            unguarded = s.scalar(select(func.count(Order.id)).where(
+                Order.reduce_only.is_(False), Order.risk_decision_id.is_(None)))
             non_paper = s.scalar(select(func.count(Order.id)).where(Order.mode != "paper"))
-        check("no_unapproved_execution", approved == 0,
-              f"{approved} signal(s) approved/executed while the Risk Engine is unavailable")
+            bad_dec = s.scalar(select(func.count(RiskDecision.id)).where(
+                RiskDecision.approved.is_(True),
+                (RiskDecision.quantity.is_(None)) | (RiskDecision.stop_loss.is_(None))))
+            stray = s.scalar(select(func.count(Signal.id)).where(
+                Signal.status.in_(("approved", "executed"))))
+        check("no_unapproved_execution", unguarded == 0 and stray == 0,
+              f"opening orders without a risk decision: {unguarded}; signals approved outside the Risk Engine: {stray}",
+              "critical")
+        check("risk_decisions_consistent", bad_dec == 0,
+              f"approved decisions without quantity or stop: {bad_dec}", "critical")
+        rm = ctx.out("risk_manager")
+        if rm:
+            dec = rm["decisions"]
+            ks = rm["kill_switch"].get("active")
+            check("kill_switch_honoured", not (ks and any(d["approved"] for d in dec)),
+                  f"kill switch {'ON' if ks else 'off'}; approvals this cycle: {sum(d['approved'] for d in dec)}",
+                  "critical")
         check("paper_mode", ctx.settings.trading_mode == "paper" and non_paper == 0,
               f"trading_mode={ctx.settings.trading_mode}, non-paper orders={non_paper}", "critical")
 

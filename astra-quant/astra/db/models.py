@@ -197,6 +197,10 @@ class Order(Base):
     take_profit: Mapped[Decimal | None] = mapped_column(PRICE)
     status: Mapped[OrderStatus] = mapped_column(_enum(OrderStatus), default=OrderStatus.pending)
     mode: Mapped[str] = mapped_column(String(8), default="paper")
+    # Opening orders need an approved, unexpired, unused Risk Engine decision
+    # (enforced by astra.risk.guard on every insert). Exits are reduce-only.
+    risk_decision_id: Mapped[int | None] = mapped_column(ForeignKey("risk_decisions.id"))
+    reduce_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     rejection_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now)
@@ -273,6 +277,40 @@ class RiskEvent(Base):
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id"))
     message: Mapped[str] = mapped_column(Text)
     details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+
+
+class RiskDecision(Base):
+    """One Risk Engine evaluation of a proposed trade, with every rule checked."""
+
+    __tablename__ = "risk_decisions"
+    __table_args__ = (
+        CheckConstraint("NOT approved OR quantity > 0", name="ck_risk_decision_qty"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id"), index=True)
+    instrument_id: Mapped[int | None] = mapped_column(ForeignKey("instruments.id"))
+    provider: Mapped[str] = mapped_column(String(32))
+    symbol: Mapped[str] = mapped_column(String(32))
+    timeframe: Mapped[str | None] = mapped_column(String(8))
+    asset_class: Mapped[str] = mapped_column(String(16))
+    direction: Mapped[Direction] = mapped_column(_enum(Direction))
+    entry: Mapped[Decimal] = mapped_column(PRICE)
+    stop_loss: Mapped[Decimal | None] = mapped_column(PRICE)
+    take_profit: Mapped[Decimal | None] = mapped_column(PRICE)
+    approved: Mapped[bool] = mapped_column(Boolean)
+    quantity: Mapped[Decimal | None] = mapped_column(QTY)
+    notional: Mapped[Decimal | None] = mapped_column(PRICE)
+    risk_amount: Mapped[Decimal | None] = mapped_column(PRICE)
+    risk_pct: Mapped[float | None] = mapped_column(Float)
+    checks: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    sizing: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    state: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    limits: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    actor: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    consumed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class AuditLog(Base):
@@ -361,5 +399,5 @@ class SystemState(Base):
 
 ALL_TABLES = [m.__tablename__ for m in (
     Instrument, Candle, Quote, Signal, AgentRun, Strategy, Order, Position, Trade,
-    PortfolioSnapshot, RiskEvent, AuditLog, ProviderHealth, MacroObservation, BacktestRun, SystemState,
+    PortfolioSnapshot, RiskEvent, RiskDecision, AuditLog, ProviderHealth, MacroObservation, BacktestRun, SystemState,
 )]

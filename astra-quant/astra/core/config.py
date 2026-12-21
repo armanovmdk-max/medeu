@@ -34,6 +34,12 @@ class RiskLimits(BaseSettings):
     max_correlated_positions: int = Field(3, ge=1, le=10)
     correlation_threshold: float = Field(0.7, gt=0, lt=1.0)
     max_position_notional_pct: float = Field(20.0, gt=0, le=50.0)
+    # Sum of open position notionals vs equity (100 = no leverage).
+    max_gross_exposure_pct: float = Field(100.0, gt=0, le=200.0)
+    # A stop further than this from entry is treated as invalid.
+    max_stop_distance_pct: float = Field(15.0, gt=0, le=30.0)
+    # An approval is usable for one order within this many minutes.
+    decision_ttl_min: int = Field(15, ge=1, le=60)
     require_stop_loss: bool = True
 
     @field_validator("require_stop_loss")

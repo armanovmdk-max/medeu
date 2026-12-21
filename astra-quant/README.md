@@ -15,7 +15,7 @@
 | Phase 2 — Data Infrastructure | ✅ готово ([отчёт](docs/PHASE2_REPORT.md)) |
 | Phase 3 — Agent Engine | ✅ готово ([отчёт](docs/PHASE3_REPORT.md)) |
 | Phase 4 — Quant Analytics | ✅ готово ([отчёт](docs/PHASE4_REPORT.md)) |
-| Phase 5 — Risk Engine | ⏳ |
+| Phase 5 — Risk Engine | ✅ готово ([отчёт](docs/PHASE5_REPORT.md)) |
 | Phase 6 — Paper Trading | ⏳ |
 | Phase 7 — Dashboard | ⏳ (сейчас есть страница состояния системы и данных) |
 | Phase 8 — Testing and Validation | ⏳ |
@@ -119,7 +119,7 @@ Binance по умолчанию работает через `data-api.binance.vi
 | Sentiment Agent | Ширина рынка, RSI, импульс (+ VIX); новости и соцсети не подключены | свечи |
 | Strategy Builder | Выбирает шаблон по режиму, создаёт сигнал только на свежем входе, стоп и цель от ATR | всё выше |
 | Backtest Agent | Бэктест того же шаблона на истории до 5000 баров плюс walk‑forward с теми же параметрами; оба прогона сохраняются в Strategy Lab; сигнал помечается validated / rejected | свечи |
-| Risk Manager | Размер позиции и лимиты через Risk Engine | ⛔ Phase 5 |
+| Risk Manager | Передаёт проверенные бэктестом сигналы в Risk Engine; отменить решение движка не может | Risk Engine |
 | Execution Agent | Paper‑ордера | ⛔ Phase 6 |
 | Commander | Сводка: режим, возможности, что заблокировано и почему | все агенты |
 | Auditor | Независимая проверка цикла: отпечатки входов, корректность сигналов, воспроизводимость, режим paper | все агенты |
@@ -147,6 +147,32 @@ AI (`ASTRA_AI_PROVIDER`) используется только для форму
 API: `GET /api/lab/templates`, `POST /api/lab/run` (фоновая задача, `?wait=true` для синхронного запуска), `GET /api/lab/jobs/{id}`, `GET /api/lab/runs`, `GET /api/lab/runs/{id}`, `GET /api/lab/compare?ids=1,2`, `POST /api/data/candles/backfill`.
 
 > Результаты бэктестов не являются прогнозом. На реальных данных BTC/USDT и SOL/USDT 1h (май–декабрь 2026) ни один шаблон не прошёл walk‑forward. Подробности в [отчёте Phase 4](docs/PHASE4_REPORT.md).
+
+## Risk Engine (Phase 5)
+
+Отдельный модуль `astra/risk/`, у которого приоритет над всеми AI‑агентами. Агенты могут только предложить сделку. Решение принимает движок: детерминированные правила без AI.
+
+| Правило | Что проверяется |
+|---|---|
+| Kill switch | Если включён, все новые позиции отклоняются |
+| Stop‑loss | Обязателен, стоит с убыточной стороны и не дальше `RISK_MAX_STOP_DISTANCE_PCT` от входа |
+| Размер позиции | риск = капитал × `RISK_MAX_RISK_PER_TRADE_PCT` (но не больше остатка общего бюджета) / расстояние до стопа. Дальше ограничение по номиналу позиции и по общей экспозиции, затем округление вниз до шага лота |
+| Дневной убыток | P&L дня (от капитала на начало суток UTC) > −`RISK_MAX_DAILY_LOSS_PCT` |
+| Просадка | От пика капитала > −`RISK_MAX_DRAWDOWN_PCT` |
+| Общий риск | Сумма риска до стопов открытых позиций ≤ `RISK_MAX_TOTAL_RISK_PCT` |
+| Корреляция | Не больше `RISK_MAX_CORRELATED_POSITIONS` позиций в ту же сторону с корреляцией доходностей ≥ порога. Противоположная позиция считается хеджем. Если корреляцию посчитать нельзя, позиция считается коррелированной |
+| Позиции | Не больше `RISK_MAX_OPEN_POSITIONS`, не больше одной позиции на инструмент |
+
+**Запрет обхода.**
+- В БД стоит перехватчик вставки ордеров (`astra/risk/guard.py`). Ордер на открытие пройдёт только с одобренным решением движка, при этом решение должно быть неистёкшим (`RISK_DECISION_TTL_MIN`), неиспользованным, на тот же инструмент и в ту же сторону, а количество — не больше одобренного. Стоп в ордере не может быть шире одобренного. При включённом kill switch ордер на открытие не пройдёт.
+- Закрывающие ордера (`reduce_only`) разрешены всегда: выход из риска не блокируется.
+- Проверка «что если» (`POST /api/risk/check`) ничего не сохраняет, поэтому по её результату ордер создать нельзя.
+
+**Kill switch.** Включается вручную (панель Risk Control, `POST /api/risk/kill-switch`) или автоматически, когда превышен дневной убыток или просадка. Выключить его может только пользователь: нужна причина и подтверждение словом `RESUME`. Все переключения записываются в `risk_events` и `audit_logs`.
+
+**Лимиты нельзя изменить во время работы.** Эндпоинта для их изменения нет, а значения в `.env` ограничены жёсткими потолками в коде.
+
+API: `GET /api/risk/status`, `POST /api/risk/kill-switch`, `POST /api/risk/check`, `GET /api/risk/decisions`, `GET /api/risk/decisions/{id}`, `GET /api/risk/events`.
 
 ## Настройка `.env`
 
@@ -178,6 +204,7 @@ astra-quant/
 │   ├── agents/      движок, контекст цикла, 16 агентов (impl/)
 │   ├── analytics/   indicators, strategies, backtest, performance, research, calendar
 │   ├── ai/          адаптер AI-провайдера
+│   ├── risk/        engine (правила), portfolio, kill_switch, service, guard
 │   ├── services/    audit, lab (Strategy Lab и фоновые задачи)
 │   ├── api/         FastAPI: app (middleware, обработка ошибок), routes/
 │   ├── cli.py       init-db | serve | health | fetch | quote | backfill | lab | macro
@@ -191,7 +218,7 @@ astra-quant/
 ```
 
 ## Таблицы базы данных
-`instruments`, `market_candles`, `quotes`, `signals`, `agent_runs`, `strategies`, `orders`, `positions`, `trades`, `portfolio_snapshots`, `risk_events`, `audit_logs`, `provider_health`, `macro_observations`, `backtest_runs`, `system_state` (здесь хранится состояние kill switch).
+`instruments`, `market_candles`, `quotes`, `signals`, `agent_runs`, `strategies`, `orders`, `positions`, `trades`, `portfolio_snapshots`, `risk_events`, `audit_logs`, `provider_health`, `macro_observations`, `backtest_runs`, `risk_decisions`, `system_state` (здесь хранится состояние kill switch).
 
 Все метки времени хранятся в UTC с часовым поясом; «наивные» `datetime` база отвергает. Цены и объёмы хранятся в `Numeric`, без потерь точности float.
 

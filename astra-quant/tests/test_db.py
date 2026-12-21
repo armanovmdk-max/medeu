@@ -2,10 +2,11 @@ from datetime import datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import inspect, select
+from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError, StatementError
 
 from astra.core.clock import utc_now
+from astra.core.safety import LiveTradingForbidden
 from astra.db.models import (
     ALL_TABLES, AssetClass, Candle, Instrument, Order, OrderStatus, Position, Direction, Side, Trade,
 )
@@ -37,9 +38,18 @@ def test_all_required_tables_created(schema):
 
 
 def test_order_live_mode_blocked_by_database(instrument):
-    with pytest.raises(IntegrityError):
+    # ORM path: the risk guard refuses before the INSERT is sent.
+    with pytest.raises(LiveTradingForbidden):
         with session_scope() as s:
-            s.add(Order(instrument_id=instrument, side=Side.buy, quantity=Decimal("1"), mode="live"))
+            s.add(Order(instrument_id=instrument, side=Side.buy, quantity=Decimal("1"), mode="live",
+                        reduce_only=True))
+    # Raw SQL path (bypasses the ORM): the CHECK constraint still refuses it.
+    with pytest.raises(IntegrityError):
+        with get_engine().begin() as c:
+            c.execute(text("INSERT INTO orders (instrument_id, side, order_type, quantity, status, mode, "
+                           "reduce_only, created_at, updated_at) VALUES (:i, 'buy', 'market', 1, 'pending', "
+                           "'live', 1, '2026-01-01 00:00:00+00:00', '2026-01-01 00:00:00+00:00')"),
+                      {"i": instrument})
 
 
 def test_position_and_trade_live_mode_blocked(instrument):
@@ -48,7 +58,7 @@ def test_position_and_trade_live_mode_blocked(instrument):
             s.add(Position(instrument_id=instrument, direction=Direction.long, quantity=Decimal(1),
                            avg_entry_price=Decimal(1), stop_loss=Decimal("0.9"), mode="live"))
     with session_scope() as s:
-        o = Order(instrument_id=instrument, side=Side.buy, quantity=Decimal(1))
+        o = Order(instrument_id=instrument, side=Side.buy, quantity=Decimal(1), reduce_only=True)
         s.add(o)
         s.flush()
         oid = o.id
@@ -60,7 +70,7 @@ def test_position_and_trade_live_mode_blocked(instrument):
 
 def test_paper_order_persists_with_defaults(instrument):
     with session_scope() as s:
-        s.add(Order(instrument_id=instrument, side=Side.buy, quantity=Decimal("0.5")))
+        s.add(Order(instrument_id=instrument, side=Side.buy, quantity=Decimal("0.5"), reduce_only=True))
     with session_scope() as s:
         o = s.scalars(select(Order)).one()
         assert o.mode == "paper" and o.status == OrderStatus.pending
@@ -96,4 +106,4 @@ def test_candle_constraints(instrument):
 def test_foreign_keys_enforced(schema):
     with pytest.raises(IntegrityError):
         with session_scope() as s:
-            s.add(Order(instrument_id=999, side=Side.buy, quantity=Decimal(1)))
+            s.add(Order(instrument_id=999, side=Side.buy, quantity=Decimal(1), reduce_only=True))

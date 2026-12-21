@@ -81,13 +81,14 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"error": "internal_error",
                                                       "detail": type(exc).__name__})
 
-    from astra.api.routes import agents, data, lab, system
+    from astra.api.routes import agents, data, lab, risk, system
 
     app.include_router(system.router)
     app.include_router(data.router)
     app.include_router(agents.router)
     app.include_router(agents.signals_router)
     app.include_router(lab.router)
+    app.include_router(risk.router)
     app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
     return app
 

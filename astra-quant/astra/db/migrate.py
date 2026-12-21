@@ -20,9 +20,13 @@ def add_missing_columns(engine: Engine) -> list[str]:
             for col in table.columns:
                 if col.name in have:
                     continue
-                if not col.nullable and col.default is None:
-                    raise RuntimeError(f"cannot auto-add NOT NULL column {table.name}.{col.name}")
+                sd = getattr(col.server_default, "arg", None)
+                if not col.nullable and sd is None:
+                    raise RuntimeError(f"cannot auto-add NOT NULL column {table.name}.{col.name} "
+                                       "without a server default")
                 ddl = col.type.compile(dialect=engine.dialect)
+                if sd is not None:
+                    ddl += f" NOT NULL DEFAULT {sd if isinstance(sd, str) else sd.text}"
                 conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {ddl}'))
                 added.append(f"{table.name}.{col.name}")
     return added
