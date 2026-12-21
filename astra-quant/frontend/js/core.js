@@ -81,9 +81,11 @@ export function table(cols, rows, { empty = "no data", rowAttr = null, cls = "" 
   }).join("")}</tr>`).join("");
   return `<table class="t ${cls}"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
+/** Mark a string as trusted HTML for kv(); everything else is escaped. */
+export const raw = (html) => ({ __html: String(html) });
 export function kv(obj) {
-  return `<table class="t kv">${Object.entries(obj).map(([k, v]) =>
-    `<tr><td>${esc(k)}</td><td>${typeof v === "string" && v.startsWith("<") ? v : esc(typeof v === "object" && v !== null ? JSON.stringify(v) : v)}</td></tr>`).join("")}</table>`;
+  const cell = (v) => (v && v.__html !== undefined ? v.__html : esc(typeof v === "object" && v !== null ? JSON.stringify(v) : v));
+  return `<table class="t kv">${Object.entries(obj).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${cell(v)}</td></tr>`).join("")}</table>`;
 }
 export function bar(pct) {
   const x = Math.min(100, Math.max(0, pct || 0));

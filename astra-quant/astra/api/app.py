@@ -23,6 +23,10 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/json", ".json")
 
+# The dashboard only talks to this server: no third-party scripts, frames or connections.
+_CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
 log = get_logger("api")
 
 
@@ -88,6 +92,11 @@ def create_app() -> FastAPI:
                     "request", extra={"ctx": {"rid": rid, "method": request.method, "path": request.url.path,
                                               "status": response.status_code, "ms": round(ms, 1)}})
         response.headers["X-Request-ID"] = rid
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        if not request.url.path.startswith(("/docs", "/redoc")):  # Swagger UI loads its assets from a CDN
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Content-Security-Policy"] = _CSP
         return response
 
     @app.exception_handler(Exception)

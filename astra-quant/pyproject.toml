@@ -1,11 +1,14 @@
 [project]
 name = "astra-quant"
-version = "0.1.0"
+version = "1.0.0"
 requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q -m \"not live\""
+addopts = "-q -m \"not live and not ui\""
 asyncio_mode = "auto"
-markers = ["live: hits real provider APIs (run with: pytest -m live)"]
+markers = [
+  "live: hits real provider APIs (run with: pytest -m live)",
+  "ui: headless-browser smoke test of the dashboard (run with: pytest -m ui; needs Node.js + playwright)",
+]
 filterwarnings = ["ignore::DeprecationWarning"]

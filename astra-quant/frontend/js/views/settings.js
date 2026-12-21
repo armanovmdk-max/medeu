@@ -1,5 +1,5 @@
 // Settings: read-only configuration, frozen risk limits, credential status (never the keys), environment check, providers.
-import { $, act, esc, fmt, get, kv, panel, pill, post, table } from "../core.js";
+import { $, act, esc, fmt, get, kv, raw, panel, pill, post, table } from "../core.js";
 
 export default async function (el, ctx) {
   el.innerHTML = `<div class="view-head"><h1>Settings</h1><span class="sub">configuration lives in <span class="mono">.env</span>; this page shows it and never exposes API keys</span></div>
@@ -10,8 +10,8 @@ export default async function (el, ctx) {
   async function draw() {
     const [cfg, info, prov, ag, pf] = await Promise.all([get("/api/system/config"), get("/api/system/info"), get("/api/data/providers"), get("/api/agents"), get("/api/paper/portfolio")]);
     const s = cfg.settings;
-    $("#sc", el).innerHTML = panel("Application", kv({ environment: s.env, "trading mode": `<span class="pill ok">${esc(s.trading_mode)}</span>`,
-      "live trading": `<span class="pill fail">${s.live_trading_enabled ? "ENABLED?!" : "disabled (hard-coded)"}</span>`, host: `${s.host}:${s.port}`,
+    $("#sc", el).innerHTML = panel("Application", kv({ environment: s.env, "trading mode": raw(`<span class="pill ok">${esc(s.trading_mode)}</span>`),
+      "live trading": raw(`<span class="pill fail">${s.live_trading_enabled ? "ENABLED?!" : "disabled (hard-coded)"}</span>`), host: `${s.host}:${s.port}`,
       database: s.database_backend, "log level": s.log_level, "paper starting equity": fmt.money(s.paper_starting_equity), "base currency": s.base_currency,
       "AI provider": s.ai_provider === "none" ? "none — agents use deterministic rules" : `${s.ai_provider} ${s.ai_model || ""}`,
       python: info.python, platform: info.platform, "in virtualenv": String(info.executable_in_venv), tables: info.tables.length }), { flush: true });

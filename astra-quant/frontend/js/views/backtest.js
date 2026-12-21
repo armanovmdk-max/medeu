@@ -1,5 +1,5 @@
 // Backtesting: single-run backtests with trades on the price chart, equity, trade list, and side-by-side compare.
-import { $, act, esc, fmt, get, kv, panel, pill, post, qs, sign, table } from "../core.js";
+import { $, act, esc, fmt, get, kv, raw, panel, pill, post, qs, sign, table } from "../core.js";
 import { lineChart, priceChart, toUnix } from "../charts.js";
 import { bindForm, formHtml, metricTiles, runsTable } from "./_lab.js";
 
@@ -29,7 +29,7 @@ export default async function (el, ctx) {
        <div class="legend" style="margin:6px 0"><span style="color:#26a69a">▲ long entry</span><span style="color:#ef5350">▼ short entry</span><span style="color:#22c55e">● winning exit</span><span style="color:#f5b301">● losing exit</span></div>
        <div class="chart" id="bpx"></div>
        <div class="grid g2" style="margin-top:10px"><div class="chart sm" id="beq"></div><div>${kv({
-         period: `${fmt.ts(r.start)} → ${fmt.ts(r.end)} (${r.bars} bars)`, "data hash": `<span class="mono">${esc(r.data_hash.slice(0, 24))}…</span>`,
+         period: `${fmt.ts(r.start)} → ${fmt.ts(r.end)} (${r.bars} bars)`, "data hash": raw(`<span class="mono">${esc(r.data_hash.slice(0, 24))}…</span>`),
          costs: JSON.stringify(r.costs), "trades total": x.trades_total ?? r.metrics.trades,
          ...(x.monte_carlo ? { "Monte Carlo (1000 reshuffles) p5/p50/p95": `${fmt.spct(x.monte_carlo.return_pct_p5)} / ${fmt.spct(x.monte_carlo.return_pct_p50)} / ${fmt.spct(x.monte_carlo.return_pct_p95)}`,
            "MC max DD p50": fmt.pct(x.monte_carlo.max_drawdown_pct_p50), "prob. of loss": fmt.pct(x.monte_carlo.prob_loss_pct, 1) } : {}),

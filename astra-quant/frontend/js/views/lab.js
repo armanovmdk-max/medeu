@@ -1,5 +1,5 @@
 // Strategy Lab: grid optimisation and walk-forward validation (out-of-sample) on stored real candles.
-import { $, act, esc, fmt, get, kv, panel, pill, sign, table } from "../core.js";
+import { $, act, esc, fmt, get, kv, raw, panel, pill, sign, table } from "../core.js";
 import { lineChart } from "../charts.js";
 import { bindForm, formHtml, metricTiles, runJob, runsTable } from "./_lab.js";
 
@@ -27,7 +27,7 @@ export default async function (el, ctx) {
       `${wf ? `<div class="note">Out-of-sample only: each test window uses parameters chosen on the preceding training window.</div>` : `<div class="note warn">In-sample optimisation — the best row is optimistic. Validate with walk-forward before trusting it.</div>`}
        ${metricTiles(r.metrics)}
        <div class="grid g2"><div><div class="chart sm" id="leq"></div></div><div>${kv({
-         bars: `${r.bars} (${fmt.ts(r.start)} → ${fmt.ts(r.end)})`, "data hash": `<span class="mono">${esc(r.data_hash.slice(0, 16))}…</span>`,
+         bars: `${r.bars} (${fmt.ts(r.start)} → ${fmt.ts(r.end)})`, "data hash": raw(`<span class="mono">${esc(r.data_hash.slice(0, 16))}…</span>`),
          costs: JSON.stringify(r.costs), duration: `${fmt.num(r.duration_ms / 1000, 1)} s`,
          ...(wf ? { folds: `${x.folds_ok}/${x.folds} ok`, "profitable folds": fmt.pct(x.profitable_folds_pct, 1), "distinct param sets": x.distinct_param_sets } :
            { combos: `${x.valid}/${x.combos} valid (≥ ${x.min_trades} trades)`, objective: x.objective, "median score": fmt.num(x.score_p50), "share positive": fmt.pct(x.share_positive_pct, 1), "best params": JSON.stringify(r.params) }),

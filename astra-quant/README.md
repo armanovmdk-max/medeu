@@ -18,7 +18,7 @@
 | Phase 5 — Risk Engine | ✅ готово ([отчёт](docs/PHASE5_REPORT.md)) |
 | Phase 6 — Paper Trading | ✅ готово ([отчёт](docs/PHASE6_REPORT.md)) |
 | Phase 7 — Dashboard | ✅ готово ([отчёт](docs/PHASE7_REPORT.md)) |
-| Phase 8 — Testing and Validation | ⏳ |
+| Phase 8 — Testing and Validation | ✅ готово ([отчёт](docs/PHASE8_REPORT.md)) |
 
 ## Запуск на Windows
 
@@ -52,8 +52,28 @@ scripts\run.bat
 
 ### Тесты
 ```powershell
-scripts\test.bat
+scripts\test.bat                          # 180 офлайн-тестов: unit, интеграция, end-to-end
+scripts\test.bat -m live -o addopts=""    # реальные запросы к провайдерам (нужен интернет)
+scripts\test.bat -m ui -o addopts=""      # браузерный обход 15 разделов (нужны Node.js и playwright)
 ```
+Для UI‑теста один раз выполните: `npm install -g playwright` и `playwright install chromium`.
+
+### Первые шаги после запуска
+1. **Settings** → «Check with network»: проверка, что Binance и Kraken доступны.
+2. **Live Markets** → «Backfill 5000» для BTC/USDT 1h, чтобы стратегиям хватило истории.
+3. **AI Agents** → «Run full cycle»: сканер, аналитики, стратегии, бэктест, Risk Engine, исполнение.
+4. **Paper Trading**: ручная сделка — стоп в %, «Preview with Risk Engine», «Submit paper order».
+5. **Portfolio / Trade History / Performance**: результаты по реальным котировкам.
+
+### Если что-то не работает
+| Симптом | Решение |
+|---|---|
+| `python` не найден | Переустановите Python с галочкой «Add python.exe to PATH» или используйте `py -3.12` |
+| `running scripts is disabled` | Запускайте `.bat`‑версии скриптов |
+| Порт 8000 занят | `ASTRA_PORT=8010` в `.env` |
+| Пустой график | Нажмите «Fetch latest» или «Backfill 5000» в Live Markets |
+| Forex/акции «unconfigured» | Добавьте `ASTRA_TWELVEDATA_API_KEY` / ключи Alpaca в `.env` и перезапустите |
+| Белый экран в браузере | Обновите страницу с Ctrl+F5; `.js` отдаётся как `application/javascript` независимо от реестра Windows |
 
 ### Проверка среды
 ```powershell
