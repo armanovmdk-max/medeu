@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from collections.abc import Awaitable
 from typing import Any
 
@@ -74,8 +75,9 @@ async def backfill(request: Request, body: BackfillRequest) -> dict:
 
 @router.get("/candles")
 def candles(provider: str, symbol: str, timeframe: str = "1h",
-            limit: int = Query(500, ge=1, le=5000)) -> dict:
-    rows = svc.stored_candles(provider, symbol, timeframe, limit)
+            limit: int = Query(500, ge=1, le=50_000), start: datetime | None = None,
+            end: datetime | None = None) -> dict:
+    rows = svc.stored_candles(provider, symbol, timeframe, limit, start, end)
     return {"provider": provider, "symbol": symbol.upper(), "timeframe": timeframe,
             "count": len(rows), "candles": rows}
 

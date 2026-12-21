@@ -5,6 +5,7 @@ provider failing never affects the others."""
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -216,15 +217,20 @@ class MarketDataService:
 
 # ----- read side (database only, no network) ---------------------------------
 
-def stored_candles(provider: str, symbol: str, timeframe: str, limit: int = 500) -> list[dict]:
+def stored_candles(provider: str, symbol: str, timeframe: str, limit: int = 500,
+                   start: datetime | None = None, end: datetime | None = None) -> list[dict]:
+    """Newest `limit` stored candles (optionally within [start, end]), oldest first."""
     with session_scope() as s:
         inst = s.scalars(select(Instrument).where(Instrument.provider == provider,
                                                   Instrument.symbol == symbol.upper())).first()
         if inst is None:
             return []
-        rows = s.scalars(select(Candle).where(Candle.instrument_id == inst.id,
-                                              Candle.timeframe == timeframe)
-                         .order_by(Candle.open_time.desc()).limit(limit)).all()
+        q = select(Candle).where(Candle.instrument_id == inst.id, Candle.timeframe == timeframe)
+        if start is not None:
+            q = q.where(Candle.open_time >= start)
+        if end is not None:
+            q = q.where(Candle.open_time <= end)
+        rows = s.scalars(q.order_by(Candle.open_time.desc()).limit(limit)).all()
         return [{"time": int(c.open_time.timestamp()), "open": float(c.open), "high": float(c.high),
                  "low": float(c.low), "close": float(c.close), "volume": float(c.volume),
                  "source": c.source, "fetched_at": c.fetched_at.isoformat()} for c in reversed(rows)]

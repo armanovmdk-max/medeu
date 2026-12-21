@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import mimetypes
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -15,6 +17,11 @@ from astra.core.config import PROJECT_ROOT, get_risk_limits, get_settings
 from astra.core.logging import get_logger, setup_logging
 from astra.db.session import create_schema, init_engine
 from astra.services import audit
+
+# Windows can map .js to text/plain in the registry; browsers then refuse ES modules.
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("application/json", ".json")
 
 log = get_logger("api")
 
@@ -74,9 +81,12 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         ms = (time.perf_counter() - t0) * 1000
         if request.url.path.startswith("/api"):
-            log.info("request", extra={"ctx": {"rid": rid, "method": request.method,
-                                               "path": request.url.path,
-                                               "status": response.status_code, "ms": round(ms, 1)}})
+            # Dashboard polling issues many reads per minute: successful GETs go to
+            # DEBUG so actions (POST), errors and slow calls stay visible at INFO.
+            quiet = request.method == "GET" and response.status_code < 400 and ms < 2000
+            log.log(logging.DEBUG if quiet else (logging.WARNING if response.status_code >= 500 else logging.INFO),
+                    "request", extra={"ctx": {"rid": rid, "method": request.method, "path": request.url.path,
+                                              "status": response.status_code, "ms": round(ms, 1)}})
         response.headers["X-Request-ID"] = rid
         return response
 
@@ -87,7 +97,7 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"error": "internal_error",
                                                       "detail": type(exc).__name__})
 
-    from astra.api.routes import agents, data, lab, paper, risk, system
+    from astra.api.routes import agents, data, insights, lab, paper, risk, system
 
     app.include_router(system.router)
     app.include_router(data.router)
@@ -96,6 +106,7 @@ def create_app() -> FastAPI:
     app.include_router(lab.router)
     app.include_router(risk.router)
     app.include_router(paper.router)
+    app.include_router(insights.router)
     app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
     return app
 
