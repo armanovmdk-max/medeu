@@ -4,15 +4,15 @@ refresh via the market-data service), and results of agents already run."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 from sqlalchemy import select
 
+from astra.analytics.calendar import max_staleness, periods_per_year  # noqa: F401  (re-exported)
 from astra.core.clock import utc_now
-from astra.data.schemas import TIMEFRAMES
-from astra.db.models import AssetClass, Candle, Instrument, MacroObservation
+from astra.db.models import AssetClass, Instrument, MacroObservation
 from astra.db.session import session_scope
 
 if TYPE_CHECKING:
@@ -36,23 +36,6 @@ class UniverseItem:
     def parse(cls, key: str) -> UniverseItem:
         p, s, tf = key.split(":")
         return cls(p, s, tf)
-
-
-def periods_per_year(asset_class: str, timeframe: str) -> float:
-    hours = TIMEFRAMES[timeframe].total_seconds() / 3600
-    if asset_class == "crypto":
-        return 365 * 24 / hours
-    if asset_class in ("forex", "commodity"):
-        return 260 * 24 / hours
-    return 252 if hours >= 24 else 252 * 6.5 / hours
-
-
-def max_staleness(asset_class: str, timeframe: str) -> timedelta:
-    """How old the last closed candle may be before data counts as stale.
-    Non-crypto markets close at weekends, so they get extra allowance."""
-    step = TIMEFRAMES[timeframe]
-    base = step * 3
-    return base if asset_class == "crypto" else max(base, timedelta(days=4))
 
 
 @dataclass
@@ -90,18 +73,9 @@ class CycleContext:
         limit = limit or self.settings.agent_history_bars
         ck = f"{item.key}#{limit}"
         if ck not in self._candles:
-            with session_scope() as s:
-                inst = s.scalar(select(Instrument.id).where(Instrument.provider == item.provider,
-                                                            Instrument.symbol == item.symbol))
-                rows = [] if inst is None else s.execute(
-                    select(Candle.open_time, Candle.open, Candle.high, Candle.low, Candle.close,
-                           Candle.volume)
-                    .where(Candle.instrument_id == inst, Candle.timeframe == item.timeframe)
-                    .order_by(Candle.open_time.desc()).limit(limit)).all()
-            df = pd.DataFrame(rows[::-1], columns=["time", "open", "high", "low", "close", "volume"])
-            if not df.empty:
-                df = df.set_index(pd.DatetimeIndex(pd.to_datetime(df.pop("time"), utc=True)))
-                df = df.astype(float)
+            from astra.data.service import candles_frame
+
+            df = candles_frame(item.provider, item.symbol, item.timeframe, limit)
             self._candles[ck] = df
         return self._candles[ck]
 

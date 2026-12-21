@@ -6,6 +6,8 @@
     python -m astra.cli fetch binance BTC/USDT 1h --limit 200
     python -m astra.cli quote kraken BTC/USD
     python -m astra.cli macro FEDFUNDS --limit 24
+    python -m astra.cli backfill binance BTC/USDT 1h --bars 5000
+    python -m astra.cli lab walk_forward binance BTC/USDT 1h trend_ema
 """
 
 from __future__ import annotations
@@ -47,6 +49,20 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("quote")
     q.add_argument("provider")
     q.add_argument("symbol")
+    bf = sub.add_parser("backfill")
+    bf.add_argument("provider")
+    bf.add_argument("symbol")
+    bf.add_argument("timeframe", default="1h", nargs="?")
+    bf.add_argument("--bars", type=int, default=5000)
+    lb = sub.add_parser("lab")
+    lb.add_argument("kind", choices=["single", "optimization", "walk_forward"])
+    lb.add_argument("provider")
+    lb.add_argument("symbol")
+    lb.add_argument("timeframe")
+    lb.add_argument("template")
+    lb.add_argument("--train-bars", type=int, default=2000)
+    lb.add_argument("--test-bars", type=int, default=500)
+    lb.add_argument("--objective", default="sharpe")
     m = sub.add_parser("macro")
     m.add_argument("series_id")
     m.add_argument("--limit", type=int, default=100)
@@ -86,6 +102,17 @@ def main(argv: list[str] | None = None) -> int:
                 lambda svc: svc.ingest_candles(a.provider, a.symbol, a.timeframe, a.limit))))
         elif a.cmd == "quote":
             _print(asyncio.run(_with_service(lambda svc: svc.quote(a.provider, a.symbol))))
+        elif a.cmd == "backfill":
+            _print(asyncio.run(_with_service(
+                lambda svc: svc.backfill(a.provider, a.symbol, a.timeframe, a.bars))))
+        elif a.cmd == "lab":
+            from astra.services.lab import LabRequest, execute
+
+            r = execute(LabRequest(kind=a.kind, provider=a.provider, symbol=a.symbol, timeframe=a.timeframe,
+                                   template=a.template, train_bars=a.train_bars, test_bars=a.test_bars,
+                                   objective=a.objective), actor="cli")
+            _print({k: r[k] for k in ("id", "kind", "strategy", "params", "bars", "start", "end", "metrics")}
+                   | {"extra": {k: v for k, v in r["extra"].items() if k not in ("all", "fold_results")}})
         elif a.cmd == "macro":
             _print(asyncio.run(_with_service(lambda svc: svc.ingest_macro(a.series_id, a.limit))))
     except (ProviderError, ValueError, KeyError) as e:

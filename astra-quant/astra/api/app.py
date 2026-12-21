@@ -36,6 +36,9 @@ async def lifespan(app: FastAPI):
     from astra.agents.registry import build_agents
     from astra.ai.provider import build_ai
 
+    from astra.services.lab import LabJobs
+
+    app.state.lab_jobs = LabJobs()
     app.state.ai = build_ai(settings)
     app.state.agents = AgentEngine(build_agents(), settings, get_risk_limits(),
                                    market=app.state.market_data, ai=app.state.ai)
@@ -48,6 +51,7 @@ async def lifespan(app: FastAPI):
     task = getattr(app.state, "cycle_task", None)
     if task and not task.done():
         task.cancel()
+    await app.state.lab_jobs.cancel_all()
     await app.state.streams.stop_all()
     await app.state.ai.aclose()
     await app.state.market_data.aclose()
@@ -77,12 +81,13 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"error": "internal_error",
                                                       "detail": type(exc).__name__})
 
-    from astra.api.routes import agents, data, system
+    from astra.api.routes import agents, data, lab, system
 
     app.include_router(system.router)
     app.include_router(data.router)
     app.include_router(agents.router)
     app.include_router(agents.signals_router)
+    app.include_router(lab.router)
     app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
     return app
 

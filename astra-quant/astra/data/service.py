@@ -13,6 +13,7 @@ from sqlalchemy import select
 from astra.core.logging import get_logger
 from astra.data.base import ProviderAdapter
 from astra.data.http import ProviderError
+from astra.data.providers.binance import BinanceAdapter
 from astra.data.providers.fred import FredAdapter
 from astra.data.schemas import InstrumentSpec, NormalizedCandle, NormalizedQuote, check_timeframe
 from astra.data.validation import validate_candles, validate_quote
@@ -133,6 +134,46 @@ class MarketDataService:
               | {"rejected": len(report.rejected), "warnings": report.warnings})
         return result
 
+    # Deepest history one request can return, for providers without paging here.
+    SINGLE_REQUEST_MAX = {"kraken": 720, "twelvedata": 5000, "alpaca": 10000}
+
+    async def backfill(self, provider: str, symbol: str, timeframe: str, bars: int) -> dict[str, Any]:
+        """Load up to `bars` historical candles. Binance is paged backwards
+        1000 bars at a time; other providers return what one request allows."""
+        check_timeframe(timeframe)
+        a = self.get(provider)
+        spec = a.instrument(symbol)
+        if provider != "binance":
+            cap = self.SINGLE_REQUEST_MAX.get(provider, 1000)
+            r = await self.ingest_candles(provider, symbol, timeframe, min(bars, cap))
+            r["note"] = (f"{provider}: one request returns at most {cap} bars" if bars > cap else None)
+            return r
+        assert isinstance(a, BinanceAdapter)
+        total_received = inserted = existing = pages = 0
+        rejected: list = []
+        end_ms: int | None = None
+        earliest = None
+        while total_received < bars:
+            page = await a.fetch_candles(symbol, timeframe, min(1000, bars - total_received), end_ms)
+            pages += 1
+            if not page:
+                break
+            good, report = validate_candles(page, closed_only=True)
+            ins, ex = await asyncio.to_thread(_store_candles, provider, spec, timeframe, good)
+            total_received += len(page)
+            inserted, existing = inserted + ins, existing + ex
+            rejected.extend(report.rejected)
+            earliest = page[0].open_time
+            end_ms = int(earliest.timestamp() * 1000) - 1
+            if len(page) < 1000 and total_received < bars:
+                break  # reached the start of the listing
+        result = {"provider": provider, "symbol": spec.symbol, "timeframe": timeframe, "requested": bars,
+                  "received": total_received, "inserted": inserted, "already_stored": existing,
+                  "pages": pages, "rejected": len(rejected),
+                  "earliest": earliest.isoformat() if earliest else None}
+        audit("candles_backfilled", entity="instrument", entity_id=f"{provider}:{spec.symbol}", details=result)
+        return result
+
     async def quote(self, provider: str, symbol: str, persist: bool = True) -> dict[str, Any]:
         a = self.get(provider)
         spec = a.instrument(symbol)
@@ -187,6 +228,34 @@ def stored_candles(provider: str, symbol: str, timeframe: str, limit: int = 500)
         return [{"time": int(c.open_time.timestamp()), "open": float(c.open), "high": float(c.high),
                  "low": float(c.low), "close": float(c.close), "volume": float(c.volume),
                  "source": c.source, "fetched_at": c.fetched_at.isoformat()} for c in reversed(rows)]
+
+
+def candles_frame(provider: str, symbol: str, timeframe: str, limit: int | None = None):
+    """Stored candles as a float DataFrame (oldest first, UTC index)."""
+    import pandas as pd
+
+    with session_scope() as s:
+        inst = s.scalar(select(Instrument.id).where(Instrument.provider == provider,
+                                                    Instrument.symbol == symbol.upper()))
+        if inst is None:
+            rows = []
+        else:
+            q = (select(Candle.open_time, Candle.open, Candle.high, Candle.low, Candle.close, Candle.volume)
+                 .where(Candle.instrument_id == inst, Candle.timeframe == timeframe)
+                 .order_by(Candle.open_time.desc()))
+            rows = s.execute(q.limit(limit) if limit else q).all()
+    df = pd.DataFrame(rows[::-1], columns=["time", "open", "high", "low", "close", "volume"])
+    if df.empty:
+        return df.set_index(pd.DatetimeIndex([], tz="UTC", name="time"))
+    df = df.set_index(pd.DatetimeIndex(pd.to_datetime(df.pop("time"), utc=True)))
+    return df.astype(float)
+
+
+def asset_class_of(provider: str, symbol: str) -> str | None:
+    with session_scope() as s:
+        ac = s.scalar(select(Instrument.asset_class).where(Instrument.provider == provider,
+                                                           Instrument.symbol == symbol.upper()))
+        return ac.value if ac else None
 
 
 def stored_instruments() -> list[dict]:

@@ -14,7 +14,7 @@
 | Phase 1 — Project Foundation | ✅ готово ([отчёт](docs/PHASE1_REPORT.md)) |
 | Phase 2 — Data Infrastructure | ✅ готово ([отчёт](docs/PHASE2_REPORT.md)) |
 | Phase 3 — Agent Engine | ✅ готово ([отчёт](docs/PHASE3_REPORT.md)) |
-| Phase 4 — Quant Analytics | ⏳ (базовые индикаторы и бэктест уже есть) |
+| Phase 4 — Quant Analytics | ✅ готово ([отчёт](docs/PHASE4_REPORT.md)) |
 | Phase 5 — Risk Engine | ⏳ |
 | Phase 6 — Paper Trading | ⏳ |
 | Phase 7 — Dashboard | ⏳ (сейчас есть страница состояния системы и данных) |
@@ -118,13 +118,35 @@ Binance по умолчанию работает через `data-api.binance.vi
 | Fundamental Analyst | Фундаментальные показатели компаний | ⛔ источник не подключён |
 | Sentiment Agent | Ширина рынка, RSI, импульс (+ VIX); новости и соцсети не подключены | свечи |
 | Strategy Builder | Выбирает шаблон по режиму, создаёт сигнал только на свежем входе, стоп и цель от ATR | всё выше |
-| Backtest Agent | Прогоняет тот же шаблон на истории (Backtesting.py), помечает сигнал validated / rejected | свечи |
+| Backtest Agent | Бэктест того же шаблона на истории до 5000 баров плюс walk‑forward с теми же параметрами; оба прогона сохраняются в Strategy Lab; сигнал помечается validated / rejected | свечи |
 | Risk Manager | Размер позиции и лимиты через Risk Engine | ⛔ Phase 5 |
 | Execution Agent | Paper‑ордера | ⛔ Phase 6 |
 | Commander | Сводка: режим, возможности, что заблокировано и почему | все агенты |
 | Auditor | Независимая проверка цикла: отпечатки входов, корректность сигналов, воспроизводимость, режим paper | все агенты |
 
 AI (`ASTRA_AI_PROVIDER`) используется только для формулировки сводки Commander. Ответ модели принимается только в виде JSON по схеме. Цифры, сигналы и решения считает детерминированный код. При `local` подходит любой OpenAI‑совместимый локальный сервер (Ollama, LM Studio).
+
+## Strategy Lab (Phase 4)
+
+Панель **Strategy Lab** на странице, `POST /api/lab/run` или CLI. Все расчёты идут только по сохранённым реальным свечам. Каждый прогон сохраняется в таблицу `backtest_runs` вместе с параметрами, издержками, хэшем входных данных, кривой капитала и сделками, поэтому его можно воспроизвести.
+
+| Режим | Что делает |
+|---|---|
+| `single` | Один бэктест (Backtesting.py) с комиссией и спредом по классу актива, стоп и цель от ATR. Метрики: доходность, CAGR, Sharpe, Sortino, Calmar, макс. просадка и её длительность, PF, win rate, expectancy в R, buy & hold. Плюс Монте‑Карло по порядку сделок (seed 42) |
+| `optimization` | Перебор сетки параметров (детерминированный порядок) по выбранной цели. Показывает долю положительных наборов, чтобы был виден риск подгонки |
+| `walk_forward` | История режется на окна. Параметры выбираются только на обучающем окне, проверка идёт на следующем, невиданном. Последнее тестовое окно всегда заканчивается на самой свежей свече. В итог идут только out‑of‑sample результаты |
+
+Шаблоны: `trend_ema`, `mean_reversion_rsi`, `donchian_breakout`, `bb_reversion`. Позиции считаются причинно: на баре *t* используются только данные до *t*, вход на открытии следующего бара.
+
+```powershell
+# догрузить историю (Binance: страницы по 1000 баров назад; Kraken: максимум 720 за запрос)
+.\.venv\Scripts\python -m astra.cli backfill binance BTC/USDT 1h --bars 5000
+.\.venv\Scripts\python -m astra.cli lab walk_forward binance BTC/USDT 1h trend_ema
+```
+
+API: `GET /api/lab/templates`, `POST /api/lab/run` (фоновая задача, `?wait=true` для синхронного запуска), `GET /api/lab/jobs/{id}`, `GET /api/lab/runs`, `GET /api/lab/runs/{id}`, `GET /api/lab/compare?ids=1,2`, `POST /api/data/candles/backfill`.
+
+> Результаты бэктестов не являются прогнозом. На реальных данных BTC/USDT и SOL/USDT 1h (май–декабрь 2026) ни один шаблон не прошёл walk‑forward. Подробности в [отчёте Phase 4](docs/PHASE4_REPORT.md).
 
 ## Настройка `.env`
 
@@ -136,6 +158,7 @@ AI (`ASTRA_AI_PROVIDER`) используется только для форму
 | `ASTRA_ALPACA_API_KEY_ID` / `ASTRA_ALPACA_API_SECRET_KEY` | Данные по акциям США (<https://alpaca.markets>), используются только для данных |
 | `ASTRA_FRED_API_KEY` | Макроэкономика (<https://fred.stlouisfed.org/docs/api/api_key.html>) |
 | `ASTRA_AI_*` | Необязательный AI‑провайдер для агентов |
+| `ASTRA_BACKTEST_*` | Пороги проверки сигналов: число сделок, PF, просадка, глубина истории, число фолдов walk‑forward и доля прибыльных |
 | `RISK_*` | Риск‑лимиты |
 
 Для Binance и Kraken ключи не нужны: используются только публичные рыночные данные.
@@ -150,10 +173,14 @@ AI (`ASTRA_AI_PROVIDER`) используется только для форму
 astra-quant/
 ├── astra/
 │   ├── core/        config (неизменяемые настройки), logging (JSON + маскировка), safety, clock (UTC)
-│   ├── db/          SQLAlchemy: base (UTC-тип), models (14 таблиц), session
-│   ├── services/    audit (журнал действий в БД и в лог)
+│   ├── db/          SQLAlchemy: base (UTC-тип), models, session, migrate
+│   ├── data/        провайдеры, валидация, HTTP/WS, сервис данных, backfill
+│   ├── agents/      движок, контекст цикла, 16 агентов (impl/)
+│   ├── analytics/   indicators, strategies, backtest, performance, research, calendar
+│   ├── ai/          адаптер AI-провайдера
+│   ├── services/    audit, lab (Strategy Lab и фоновые задачи)
 │   ├── api/         FastAPI: app (middleware, обработка ошибок), routes/
-│   ├── cli.py       init-db | serve
+│   ├── cli.py       init-db | serve | health | fetch | quote | backfill | lab | macro
 │   └── env_check.py анализ среды
 ├── frontend/        дашборд (HTML/CSS/JS)
 ├── scripts/         setup / run / test / check_env (.ps1 + .bat)
@@ -164,7 +191,7 @@ astra-quant/
 ```
 
 ## Таблицы базы данных
-`instruments`, `market_candles`, `quotes`, `signals`, `agent_runs`, `strategies`, `orders`, `positions`, `trades`, `portfolio_snapshots`, `risk_events`, `audit_logs`, `provider_health`, `system_state` (здесь хранится состояние kill switch).
+`instruments`, `market_candles`, `quotes`, `signals`, `agent_runs`, `strategies`, `orders`, `positions`, `trades`, `portfolio_snapshots`, `risk_events`, `audit_logs`, `provider_health`, `macro_observations`, `backtest_runs`, `system_state` (здесь хранится состояние kill switch).
 
 Все метки времени хранятся в UTC с часовым поясом; «наивные» `datetime` база отвергает. Цены и объёмы хранятся в `Numeric`, без потерь точности float.
 

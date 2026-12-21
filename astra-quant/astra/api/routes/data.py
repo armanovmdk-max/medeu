@@ -60,6 +60,18 @@ async def ingest(request: Request, body: IngestRequest) -> dict:
     return await _call(_svc(request).ingest_candles(body.provider, body.symbol, body.timeframe, body.limit))
 
 
+class BackfillRequest(BaseModel):
+    provider: str
+    symbol: str
+    timeframe: str = "1h"
+    bars: int = Field(5000, ge=1, le=50_000)
+
+
+@router.post("/candles/backfill")
+async def backfill(request: Request, body: BackfillRequest) -> dict:
+    return await _call(_svc(request).backfill(body.provider, body.symbol, body.timeframe, body.bars))
+
+
 @router.get("/candles")
 def candles(provider: str, symbol: str, timeframe: str = "1h",
             limit: int = Query(500, ge=1, le=5000)) -> dict:

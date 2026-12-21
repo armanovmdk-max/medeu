@@ -11,7 +11,7 @@ from astra.agents.impl import strategy as strat
 from astra.agents.registry import AGENT_CLASSES, build_agents
 from astra.ai.provider import OpenAICompatibleProvider
 from astra.core.config import RiskLimits, Settings
-from astra.db.models import AgentRun, AssetClass, Signal
+from astra.db.models import BacktestRun, AgentRun, AssetClass, Signal
 from astra.db.session import create_schema, session_scope
 from tests.fixtures_market import seed_candles, seed_macro
 
@@ -171,6 +171,11 @@ async def test_signal_path_reproducible(market_db, monkeypatch):
     with session_scope() as s:
         stored = {x.id: x.status for x in s.scalars(select(Signal))}
     assert stored == bt
+    for r in e.last_ctx.out("backtest_agent")["results"]:
+        assert len(r["lab_run_ids"]) == 2 and r["walk_forward"]["folds"] == 4
+    with session_scope() as s:
+        kinds = sorted((x.kind, x.signal_id is not None) for x in s.scalars(select(BacktestRun)))
+    assert kinds == [("single", True)] * 3 + [("walk_forward", True)] * 3
     assert "risk" in out["agents"]["risk_manager"]["reason"].lower()
 
     out2 = await e.run_cycle()

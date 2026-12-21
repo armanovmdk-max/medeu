@@ -11,8 +11,9 @@ from sqlalchemy import select
 
 from astra.agents.base import Agent, Blocked, fingerprint
 from astra.agents.context import CycleContext, UniverseItem
-from astra.analytics.backtest import passes, run_backtest
+from astra.analytics.backtest import passes
 from astra.analytics.strategies import TEMPLATES, Template, fresh_entry
+from astra.data.service import candles_frame
 from astra.db.models import Direction, Instrument, Signal, Strategy
 from astra.db.session import session_scope
 
@@ -167,38 +168,84 @@ def _update_signal(signal_id: int, status: str, note: str) -> None:
                 sig.rationale = f"{sig.rationale} | {note}"
 
 
+def wf_split(n_bars: int, warmup: int, folds: int) -> tuple[int, int] | None:
+    """Split history into a warm-up window plus `folds` equal out-of-sample windows."""
+    test = (n_bars - warmup) // folds
+    return (warmup, test) if test >= 50 else None
+
+
+def wf_passes(wf: dict, min_profitable_pct: float) -> list[str]:
+    why = []
+    pct = wf.get("profitable_folds_pct")
+    if pct is None or pct < min_profitable_pct:
+        why.append(f"walk-forward: {pct}% profitable OOS folds (< {min_profitable_pct}%)")
+    pf = (wf.get("oos") or {}).get("profit_factor")
+    if pf is None or pf < 1.0:
+        why.append(f"walk-forward: OOS profit factor {pf} (< 1.0)")
+    return why
+
+
 class BacktestAgent(Agent):
     id = "backtest_agent"
     name = "Backtest Agent"
-    description = "Backtests each candidate signal's template on stored history (Backtesting.py)."
-    responsibilities = ["Run the exact template that produced the signal on up to 1000 stored bars",
+    description = ("Validates each candidate signal: full-history backtest of the exact template plus a "
+                   "walk-forward robustness check; every run is stored in the Strategy Lab.")
+    responsibilities = ["Run the exact template that produced the signal on up to ASTRA_BACKTEST_HISTORY_BARS bars",
                         "Apply acceptance thresholds: trades, profit factor, drawdown, return",
-                        "Mark signals validated or rejected_backtest with the reasons"]
+                        "Walk-forward with the signal's fixed parameters: share of profitable OOS folds, OOS PF",
+                        "Persist both runs (linked to the signal) and mark it validated / rejected_backtest"]
     requires = ("strategy_builder",)
     Output = BacktestOutput
 
     async def execute(self, ctx: CycleContext) -> dict:
+        from astra.services.lab import LabRequest, execute as lab_execute
+
         s = ctx.settings
         thr = {"min_trades": s.backtest_min_trades, "min_profit_factor": s.backtest_min_profit_factor,
-               "max_drawdown_pct": s.backtest_max_drawdown_pct}
-        scan = {i["key"]: i for i in ctx.out("market_scanner")["items"]}
+               "max_drawdown_pct": s.backtest_max_drawdown_pct, "wf_folds": s.backtest_wf_folds,
+               "wf_min_profitable_folds_pct": s.backtest_wf_min_profitable_folds_pct}
         results = []
         self.input("candidates", [s_["signal_id"] for s_ in ctx.out("strategy_builder")["signals"]])
         for sig in ctx.out("strategy_builder")["signals"]:
-            df = ctx.candles(UniverseItem.parse(sig["key"]), limit=1000)
+            item = UniverseItem.parse(sig["key"])
+            df = await asyncio.to_thread(candles_frame, item.provider, item.symbol, item.timeframe,
+                                         s.backtest_history_bars)
             if len(df) < s.agent_min_bars:
                 raise Blocked(f"{sig['key']}: {len(df)} bars, too little history to backtest")
             self.input(sig["key"], df, {"bars": len(df)})
-            stats = await asyncio.to_thread(run_backtest, df, TEMPLATES[sig["template"]],
-                                            scan[sig["key"]]["asset_class"] or "crypto")
+            base = dict(provider=item.provider, symbol=item.symbol, timeframe=item.timeframe,
+                        template=sig["template"], bars=s.backtest_history_bars)
+            single = await asyncio.to_thread(lab_execute, LabRequest(kind="single", **base),
+                                             self.id, sig["signal_id"])
+            stats = {"bars": single["bars"], **single["metrics"]}
             fails = passes(stats, s.backtest_min_trades, s.backtest_min_profit_factor,
                            s.backtest_max_drawdown_pct)
+            run_ids = [single["id"]]
+            wf_summary: dict[str, Any] | None = None
+            split = wf_split(len(df), s.agent_min_bars, s.backtest_wf_folds)
+            if split is None:
+                fails.append(f"walk-forward: {len(df)} bars too few for {s.backtest_wf_folds} folds")
+            else:
+                wf = await asyncio.to_thread(lab_execute, LabRequest(
+                    kind="walk_forward", train_bars=split[0], test_bars=split[1], optimize_params=False, **base),
+                    self.id, sig["signal_id"])
+                run_ids.append(wf["id"])
+                wf_summary = {"folds": wf["extra"].get("folds"),
+                              "profitable_folds_pct": wf["extra"].get("profitable_folds_pct"),
+                              "oos_return_pct": wf["metrics"].get("return_pct"),
+                              "oos_profit_factor": wf["metrics"].get("profit_factor"),
+                              "oos_trades": wf["metrics"].get("trades")}
+                fails += wf_passes({"profitable_folds_pct": wf_summary["profitable_folds_pct"],
+                                    "oos": wf["metrics"]}, s.backtest_wf_min_profitable_folds_pct)
             status = "rejected_backtest" if fails else "validated"
             note = (f"backtest {stats['bars']} bars: return {stats['return_pct']}%, PF {stats['profit_factor']}, "
-                    f"maxDD {stats['max_drawdown_pct']}%, trades {stats['trades']}")
+                    f"maxDD {stats['max_drawdown_pct']}%, trades {stats['trades']}"
+                    + (f"; walk-forward {wf_summary['profitable_folds_pct']}% profitable folds, "
+                       f"OOS PF {wf_summary['oos_profit_factor']}" if wf_summary else "")
+                    + f" (lab runs {', '.join(map(str, run_ids))})")
             await asyncio.to_thread(_update_signal, sig["signal_id"], status, note)
             results.append({"signal_id": sig["signal_id"], "key": sig["key"], "direction": sig["direction"],
                             "confidence": sig["confidence"], "status": status, "fail_reasons": fails,
-                            "stats": stats})
+                            "stats": stats, "walk_forward": wf_summary, "lab_run_ids": run_ids})
         self.note(f"{sum(r['status'] == 'validated' for r in results)}/{len(results)} signals validated")
         return {"results": results, "thresholds": thr}

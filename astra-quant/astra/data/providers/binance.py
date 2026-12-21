@@ -34,12 +34,15 @@ class BinanceAdapter(ProviderAdapter):
         base, quote = split_pair(symbol)
         return InstrumentSpec(f"{base}/{quote}", f"{base}{quote}", AssetClass.crypto, base, quote)
 
-    async def fetch_candles(self, symbol: str, timeframe: str, limit: int = 200) -> list[NormalizedCandle]:
+    async def fetch_candles(self, symbol: str, timeframe: str, limit: int = 200,
+                            end_time_ms: int | None = None) -> list[NormalizedCandle]:
+        """Most recent `limit` (<= 1000) klines, or those ending at `end_time_ms`."""
         spec = self.instrument(symbol)
         check_timeframe(timeframe)
         data, _ = await self._require().get_json(
             "/api/v3/klines",
-            {"symbol": spec.provider_symbol, "interval": INTERVALS[timeframe], "limit": min(limit, 1000)},
+            {"symbol": spec.provider_symbol, "interval": INTERVALS[timeframe], "limit": min(limit, 1000),
+             "endTime": end_time_ms},
             cache_ttl=10)
         if not isinstance(data, list):
             raise ProviderError(self.name, f"unexpected klines payload: {str(data)[:200]}")

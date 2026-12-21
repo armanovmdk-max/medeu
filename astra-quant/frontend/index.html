@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ASTRA QUANT — System, Data &amp; Agents</title>
+<title>ASTRA QUANT — System, Data, Agents &amp; Strategy Lab</title>
 <style>
   :root { --bg:#0b0f14; --panel:#121821; --line:#1f2a36; --text:#d6dee8; --mute:#7d8a99;
           --ok:#2ecc71; --warn:#f1c40f; --fail:#e74c3c; --accent:#4aa3ff; }
@@ -63,6 +63,7 @@
       <select id="fTf"><option>1m</option><option>5m</option><option>15m</option><option>30m</option><option selected>1h</option><option>4h</option><option>1d</option></select>
       <input id="fLim" type="number" value="200" min="1" max="1000" style="width:70px">
       <button type="submit">Fetch &amp; store candles</button>
+      <button type="button" id="btnBackfill" title="Binance: pages back 1000 bars per request">Backfill 5000 bars</button>
       <button type="button" id="btnQuote">Get quote</button>
       <button type="button" id="btnStream">Start stream</button>
       <button type="button" id="btnStreamStop">Stop stream</button>
@@ -70,6 +71,27 @@
     <table id="dataOut"></table>
     <h2 style="margin-top:12px">Live streams</h2><table id="streams"></table>
     <h2 style="margin-top:12px">Stored instruments</h2><table id="instruments"></table></section>
+  <section class="wide"><h2>Strategy Lab — backtest · optimisation · walk-forward (stored candles only)</h2>
+    <form id="labForm">
+      <select id="lKind"><option value="single">single backtest</option><option value="optimization">grid optimisation</option>
+        <option value="walk_forward" selected>walk-forward</option></select>
+      <select id="lProv"><option>binance</option><option>kraken</option><option>twelvedata</option><option>alpaca</option></select>
+      <input id="lSym" value="BTC/USDT" size="10">
+      <select id="lTf"><option>1m</option><option>5m</option><option>15m</option><option>30m</option><option selected>1h</option><option>4h</option><option>1d</option></select>
+      <select id="lTpl"></select>
+      <select id="lObj" title="optimisation objective"><option>sharpe</option><option>sortino</option><option>calmar</option>
+        <option>profit_factor</option><option>return_pct</option><option>expectancy_r</option></select>
+      <label class="skip">train <input id="lTrain" type="number" value="2000" min="50" style="width:70px"></label>
+      <label class="skip">test <input id="lTest" type="number" value="500" min="20" style="width:60px"></label>
+      <label class="skip"><input id="lOpt" type="checkbox" checked> optimise per fold</label>
+      <input id="lParams" placeholder='params JSON, e.g. {"fast":10}' size="26">
+      <button type="submit">Run</button><span id="labStatus" class="skip"></span>
+    </form>
+    <div id="labTplInfo" class="skip" style="margin-bottom:6px"></div>
+    <div id="labChart"></div>
+    <table id="labMetrics"></table>
+    <h2 style="margin-top:12px">Folds / top parameter sets</h2><table id="labFolds"></table>
+    <h2 style="margin-top:12px">Stored runs <button id="btnRuns" style="margin-left:8px">Refresh</button></h2><table id="labRuns"></table></section>
   <section class="wide"><h2>Environment check</h2>
     <button id="btnEnv">Run local check</button><button id="btnEnvNet">Run with network test</button>
     <table id="env"></table></section>
@@ -80,10 +102,12 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[c]));
 const kv = (el, obj) => { el.innerHTML = Object.entries(obj).map(([k,v]) =>
   `<tr><td>${esc(k)}</td><td>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join(""); };
+const detailText = (d) => Array.isArray(d) ? d.map(e => `${(e.loc || []).slice(1).join(".") || "request"}: ${e.msg}`).join("; ")
+  : (typeof d === "object" && d ? JSON.stringify(d) : d);
 async function get(path) {
   const r = await fetch(path);
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`${path.split("?")[0]}: ${j.detail || "HTTP " + r.status}`);
+  if (!r.ok) throw new Error(`${path.split("?")[0]}: ${detailText(j.detail) || "HTTP " + r.status}`);
   return j;
 }
 async function safe(fn) { try { $("err").textContent = ""; await fn(); } catch (e) { $("err").textContent = e.message; } }
@@ -111,7 +135,7 @@ async function post(path, body) {
   const r = await fetch(path, {method: "POST", headers: {"content-type": "application/json"},
                                body: body ? JSON.stringify(body) : undefined});
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`${path}: ${j.detail || "HTTP " + r.status}`);
+  if (!r.ok) throw new Error(`${path}: ${detailText(j.detail) || "HTTP " + r.status}`);
   return j;
 }
 const statusClass = (s) => ({up: "ok", unconfigured: "skip", degraded: "warn", down: "fail"}[s] || "");
@@ -147,6 +171,10 @@ $("btnQuote").onclick = () => safe(async () => { const f = form();
 $("btnStream").onclick = () => safe(async () => { const f = form();
   await post("/api/data/streams/start", {provider: f.provider, symbols: f.symbol.split(",").map(x => x.trim())}); await loadStreams(); });
 $("btnStreamStop").onclick = () => safe(async () => { await post(`/api/data/streams/stop?provider=${form().provider}`); await loadStreams(); });
+$("btnBackfill").onclick = () => safe(async () => { const f = form();
+  kv($("dataOut"), {status: "backfilling…"});
+  kv($("dataOut"), await post("/api/data/candles/backfill", {provider: f.provider, symbol: f.symbol, timeframe: f.timeframe, bars: 5000}));
+  await loadInstruments(); });
 $("btnHealth").onclick = () => safe(async () => { await post("/api/data/providers/health"); await loadProviders(); });
 setInterval(() => safe(loadStreams), 3000);
 const stClass = (s) => ({ok: "ok", blocked: "warn", error: "fail", running: "", idle: "skip"}[s] || "");
@@ -196,10 +224,94 @@ async function pollCycle() {
 $("btnCycle").onclick = () => safe(async () => { await post("/api/agents/cycle"); await pollCycle(); });
 $("schedSel").onchange = () => safe(async () => {
   await post("/api/agents/scheduler", {interval_min: Number($("schedSel").value)}); await loadAgents(); });
+let TEMPLATES = [];
+async function loadTemplates() {
+  TEMPLATES = await get("/api/lab/templates");
+  $("lTpl").innerHTML = TEMPLATES.map(t => `<option>${esc(t.name)}</option>`).join("");
+  showTpl();
+}
+function showTpl() {
+  const t = TEMPLATES.find(x => x.name === $("lTpl").value); if (!t) return;
+  $("labTplInfo").textContent = `${t.name} v${t.version} (${t.style}): ${t.description}  defaults ${JSON.stringify(t.params)}  grid ${JSON.stringify(t.param_space)}`;
+}
+$("lTpl").onchange = showTpl;
+function equitySvg(points, note) {
+  if (!points || points.length < 2) return "<p class='skip'>no equity curve</p>";
+  const W = 1000, Hh = 180, xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const X = x => (x - x0) / Math.max(x1 - x0, 1) * W, Y = y => Hh - (y - y0) / Math.max(y1 - y0, 1e-9) * (Hh - 10) - 5;
+  const d = points.map((p, i) => `${i ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`).join("");
+  const up = ys[ys.length - 1] >= ys[0];
+  const base = ys[0] >= y0 && ys[0] <= y1 ? `<line x1="0" x2="${W}" y1="${Y(ys[0])}" y2="${Y(ys[0])}" stroke="#7d8a99" stroke-dasharray="4 4" stroke-width="1"/>` : "";
+  const t = s => new Date(s * 1000).toISOString().slice(0, 10);
+  return `<svg viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none" style="width:100%;height:180px;background:#0b0f14;border:1px solid var(--line)">
+    ${base}<path d="${d}" fill="none" stroke="${up ? "#2ecc71" : "#e74c3c"}" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
+    <div class="skip" style="display:flex;justify-content:space-between;font-size:12px"><span>${t(x0)}</span>
+    <span>equity ${ys[0].toLocaleString()} → ${ys[ys.length - 1].toLocaleString()} (${note})</span><span>${t(x1)}</span></div>`;
+}
+const METRIC_KEYS = ["return_pct", "buy_hold_return_pct", "cagr_pct", "sharpe", "sortino", "calmar", "max_drawdown_pct",
+  "max_drawdown_bars", "ann_volatility_pct", "trades", "win_rate_pct", "profit_factor", "avg_trade_pct", "expectancy_r",
+  "max_consecutive_losses", "exposure_pct"];
+function showRun(r) {
+  $("labChart").innerHTML = equitySvg(r.equity, r.kind === "walk_forward"
+    ? "chained out-of-sample windows only, normalised to 1.0" : "start = 10,000,000 notional; % results are size-independent");
+  const m = r.metrics || {};
+  const head = {run: `#${r.id} ${r.kind} · ${r.strategy} v${r.version}`, instrument: `${r.provider}:${r.symbol}:${r.timeframe} (${r.asset_class})`,
+    period: `${(r.start || "").slice(0, 16)} → ${(r.end || "").slice(0, 16)} · ${r.bars} bars`, params: r.params,
+    costs: r.costs, data_hash: (r.data_hash || "").slice(0, 16), duration_ms: r.duration_ms};
+  const mc = (r.extra || {}).monte_carlo;
+  const ex = r.extra || {};
+  const wf = r.kind === "walk_forward" ? {folds: `${ex.folds_ok}/${ex.folds} ok`, profitable_folds_pct: ex.profitable_folds_pct,
+    distinct_param_sets: ex.distinct_param_sets} : r.kind === "optimization" ? {combos: `${ex.valid}/${ex.combos} valid`,
+    objective: ex.objective, score_p50: ex.score_p50, share_positive_pct: ex.share_positive_pct} : {};
+  kv($("labMetrics"), {...head, ...wf, ...Object.fromEntries(METRIC_KEYS.filter(k => k in m).map(k => [k, m[k]])),
+    ...(mc ? {monte_carlo: mc.sims ? `p5 ${mc.return_pct_p5}% · p50 ${mc.return_pct_p50}% · p95 ${mc.return_pct_p95}% · P(loss) ${mc.prob_loss_pct}% (seed ${mc.seed})` : mc.reason} : {})});
+  if (r.kind === "walk_forward") {
+    $("labFolds").innerHTML = "<tr><td>test window</td><td>status</td><td>params</td><td>return %</td><td>sharpe</td><td>PF</td><td>trades</td><td>maxDD %</td></tr>" +
+      (ex.fold_results || []).map(f => `<tr><td>${esc(f.test_start.slice(0, 16))} → ${esc(f.test_end.slice(0, 16))}</td>
+      <td class="${f.status === "ok" ? ((f.return_pct || 0) > 0 ? "ok" : "fail") : "warn"}">${esc(f.status)}</td>
+      <td>${esc(JSON.stringify(f.params || f.reason || ""))}</td><td>${esc(f.return_pct ?? "")}</td><td>${esc(f.sharpe ?? "")}</td>
+      <td>${esc(f.profit_factor ?? "")}</td><td>${esc(f.trades ?? "")}</td><td>${esc(f.max_drawdown_pct ?? "")}</td></tr>`).join("");
+  } else if (r.kind === "optimization") {
+    $("labFolds").innerHTML = "<tr><td>params</td><td>score</td><td>return %</td><td>sharpe</td><td>PF</td><td>trades</td><td>maxDD %</td></tr>" +
+      (ex.top || []).map(x => `<tr><td>${esc(JSON.stringify(x.params))}</td><td>${esc(x.score ?? "invalid")}</td><td>${esc(x.return_pct)}</td>
+      <td>${esc(x.sharpe ?? "")}</td><td>${esc(x.profit_factor ?? "")}</td><td>${esc(x.trades)}</td><td>${esc(x.max_drawdown_pct)}</td></tr>`).join("");
+  } else {
+    $("labFolds").innerHTML = "<tr><td>entry</td><td>dir</td><td>entry px</td><td>exit px</td><td>return %</td><td>R</td></tr>" +
+      (r.trades || []).slice(-15).reverse().map(t => `<tr><td>${esc(t.entry_time.slice(0, 16))}</td><td>${esc(t.direction)}</td>
+      <td>${esc(t.entry.toPrecision(6))}</td><td>${esc(t.exit.toPrecision(6))}</td><td class="${t.return_pct > 0 ? "ok" : "fail"}">${esc(t.return_pct.toFixed(3))}</td>
+      <td>${esc(t.r_multiple != null ? t.r_multiple.toFixed(2) : "")}</td></tr>`).join("");
+  }
+}
+async function loadRuns() {
+  const rows = await get("/api/lab/runs?limit=30");
+  $("labRuns").innerHTML = rows.map(r => `<tr data-id="${r.id}" style="cursor:pointer"><td>#${r.id}</td><td>${esc(r.created_at.slice(0, 19))}</td>
+    <td>${esc(r.kind)}</td><td>${esc(r.strategy)}</td><td>${esc(r.provider)}:${esc(r.symbol)}:${esc(r.timeframe)}</td><td>${esc(r.bars)} bars</td>
+    <td class="${(r.metrics.return_pct || 0) > 0 ? "ok" : "fail"}">${esc(r.metrics.return_pct ?? "–")}%</td><td>PF ${esc(r.metrics.profit_factor ?? "–")}</td>
+    <td>${esc(r.metrics.trades ?? 0)} trades</td><td>${esc(r.actor)}${r.signal_id ? " · signal " + r.signal_id : ""}</td></tr>`).join("") || "<tr><td>no runs yet</td></tr>";
+  document.querySelectorAll("#labRuns tr[data-id]").forEach(tr => tr.onclick = () => safe(async () => showRun(await get(`/api/lab/runs/${tr.dataset.id}`))));
+}
+$("btnRuns").onclick = () => safe(loadRuns);
+$("labForm").onsubmit = (e) => { e.preventDefault(); safe(async () => {
+  let params = null;
+  if ($("lParams").value.trim()) { try { params = JSON.parse($("lParams").value); } catch { throw new Error("params must be valid JSON"); } }
+  const body = {kind: $("lKind").value, provider: $("lProv").value, symbol: $("lSym").value.trim(), timeframe: $("lTf").value,
+    template: $("lTpl").value, objective: $("lObj").value, train_bars: Number($("lTrain").value), test_bars: Number($("lTest").value),
+    optimize_params: $("lOpt").checked, params};
+  const job = await post("/api/lab/run", body);
+  const t0 = Date.now();
+  while (true) {
+    const j = await get(`/api/lab/jobs/${job.id}`);
+    if (j.status === "done") { $("labStatus").textContent = `done in ${((Date.now() - t0) / 1000).toFixed(1)} s`; showRun(await get(`/api/lab/runs/${j.run_id}`)); break; }
+    if (j.status === "error") { $("labStatus").textContent = ""; throw new Error(j.error); }
+    $("labStatus").textContent = `running… ${((Date.now() - t0) / 1000).toFixed(0)} s`;
+    await new Promise(r => setTimeout(r, 700));
+  }
+  await loadRuns(); }); };
 $("btnEnv").onclick = () => safe(() => loadEnv(false));
 $("btnEnvNet").onclick = () => safe(() => loadEnv(true));
 $("btnAudit").onclick = () => safe(loadAudit);
-safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadAgents(); await loadCycle(); await loadSignals(); await loadProviders(); await loadStreams(); await loadInstruments(); await loadAudit(); });
+safe(async () => { await loadHealth(); await loadConfig(); await loadSys(); await loadAgents(); await loadCycle(); await loadSignals(); await loadProviders(); await loadStreams(); await loadInstruments(); await loadTemplates(); await loadRuns(); await loadAudit(); });
 setInterval(() => safe(loadHealth), 15000);
 </script>
 </body>

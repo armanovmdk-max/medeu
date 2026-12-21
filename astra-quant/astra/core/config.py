@@ -84,6 +84,11 @@ class Settings(BaseSettings):
     backtest_min_trades: int = Field(10, ge=1)
     backtest_min_profit_factor: float = Field(1.1, gt=0)
     backtest_max_drawdown_pct: float = Field(25.0, gt=0, le=100)
+    # Signal validation uses up to this many stored bars (backfill to get more than one fetch).
+    backtest_history_bars: int = Field(5000, ge=250, le=50_000)
+    # Walk-forward robustness check with the signal's fixed parameters.
+    backtest_wf_folds: int = Field(4, ge=2, le=20)
+    backtest_wf_min_profitable_folds_pct: float = Field(50.0, ge=0, le=100)
 
     # Provider credentials (never returned by the API, never logged).
     twelvedata_api_key: SecretStr | None = None

@@ -302,6 +302,39 @@ class ProviderHealth(Base):
     checked_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
 
 
+class BacktestRun(Base):
+    """A stored Strategy Lab / Backtest Agent result, reproducible from
+    (strategy, params, instrument, window, data_hash, costs)."""
+
+    __tablename__ = "backtest_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16))  # single | optimization | walk_forward
+    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok | error
+    strategy_name: Mapped[str] = mapped_column(String(64), index=True)
+    strategy_version: Mapped[int] = mapped_column(Integer, default=1)
+    params: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    provider: Mapped[str] = mapped_column(String(32))
+    symbol: Mapped[str] = mapped_column(String(32))
+    timeframe: Mapped[str] = mapped_column(String(8))
+    asset_class: Mapped[str | None] = mapped_column(String(16))
+    start: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    end: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    bars: Mapped[int] = mapped_column(Integer, default=0)
+    data_hash: Mapped[str | None] = mapped_column(String(64))
+    costs: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    metrics: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    equity: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    trades: Mapped[list[Any]] = mapped_column(JSON, default=list)
+    extra: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id"))
+    actor: Mapped[str] = mapped_column(String(64), default="user")
+    error: Mapped[str | None] = mapped_column(Text)
+    duration_ms: Mapped[float | None] = mapped_column(Float)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, index=True)
+
+
 class MacroObservation(Base):
     """Macro-economic series values (FRED). Missing values are stored as NULL."""
 
@@ -328,5 +361,5 @@ class SystemState(Base):
 
 ALL_TABLES = [m.__tablename__ for m in (
     Instrument, Candle, Quote, Signal, AgentRun, Strategy, Order, Position, Trade,
-    PortfolioSnapshot, RiskEvent, AuditLog, ProviderHealth, MacroObservation, SystemState,
+    PortfolioSnapshot, RiskEvent, AuditLog, ProviderHealth, MacroObservation, BacktestRun, SystemState,
 )]
