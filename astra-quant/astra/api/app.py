@@ -44,10 +44,16 @@ async def lifespan(app: FastAPI):
                                    market=app.state.market_data, ai=app.state.ai)
     if settings.agent_cycle_interval_min:
         app.state.agents.start_scheduler(settings.agent_cycle_interval_min)
+    from astra.paper.service import PaperMonitor
+
+    app.state.paper_monitor = PaperMonitor(app.state.market_data, settings, get_risk_limits(),
+                                           settings.paper_monitor_interval_s)
+    app.state.paper_monitor.start()
     audit.audit("system_start", details={"version": astra.__version__, "tables": len(tables),
                                          "trading_mode": settings.trading_mode})
     yield
     app.state.agents.stop_scheduler()
+    await app.state.paper_monitor.stop()
     task = getattr(app.state, "cycle_task", None)
     if task and not task.done():
         task.cancel()
@@ -81,7 +87,7 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=500, content={"error": "internal_error",
                                                       "detail": type(exc).__name__})
 
-    from astra.api.routes import agents, data, lab, risk, system
+    from astra.api.routes import agents, data, lab, paper, risk, system
 
     app.include_router(system.router)
     app.include_router(data.router)
@@ -89,6 +95,7 @@ def create_app() -> FastAPI:
     app.include_router(agents.signals_router)
     app.include_router(lab.router)
     app.include_router(risk.router)
+    app.include_router(paper.router)
     app.mount("/", StaticFiles(directory=PROJECT_ROOT / "frontend", html=True), name="frontend")
     return app
 

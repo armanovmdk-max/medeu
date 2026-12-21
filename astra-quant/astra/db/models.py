@@ -201,6 +201,9 @@ class Order(Base):
     # (enforced by astra.risk.guard on every insert). Exits are reduce-only.
     risk_decision_id: Mapped[int | None] = mapped_column(ForeignKey("risk_decisions.id"))
     reduce_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    fill_price: Mapped[Decimal | None] = mapped_column(PRICE)
+    filled_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    reason: Mapped[str | None] = mapped_column(String(32))  # entry | stop_loss | take_profit | manual | flatten
     rejection_reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now)
@@ -224,7 +227,15 @@ class Position(Base):
     mode: Mapped[str] = mapped_column(String(8), default="paper")
     opened_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now)
     closed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
-    realized_pnl: Mapped[Decimal] = mapped_column(PRICE, default=0)
+    realized_pnl: Mapped[Decimal] = mapped_column(PRICE, default=0)  # net of entry and exit fees
+    signal_id: Mapped[int | None] = mapped_column(ForeignKey("signals.id"))
+    risk_decision_id: Mapped[int | None] = mapped_column(ForeignKey("risk_decisions.id"))
+    timeframe: Mapped[str | None] = mapped_column(String(8))  # bars used to check stop/target touches
+    initial_risk: Mapped[Decimal | None] = mapped_column(PRICE)  # |fill - stop| * qty at entry (1R)
+    entry_fee: Mapped[Decimal | None] = mapped_column(PRICE)
+    exit_price: Mapped[Decimal | None] = mapped_column(PRICE)
+    exit_reason: Mapped[str | None] = mapped_column(String(32))
+    last_checked_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
 
 class Trade(Base):

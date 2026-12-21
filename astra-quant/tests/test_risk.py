@@ -39,10 +39,12 @@ def failed(d):
 
 def test_sizing_from_risk_and_stop():
     d = evaluate(BTC, state(), L)
-    # 1% of 100k = 1000 risk; stop distance 1000 -> 1 BTC; notional 50k > 20% cap (20k) -> 0.4 BTC
+    # costs per unit = 50000 * 2 * (0.1% fee + 0.02% slippage) = 120
+    # 1% of 100k = 1000 risk / (1000 stop + 120 costs) -> 0.89 BTC; notional cap 20% (20k) -> 0.4 BTC
     assert d.approved and d.sizing["binding_cap"] == "position_notional"
+    assert d.sizing["cost_per_unit"] == pytest.approx(120)
     assert d.quantity == pytest.approx(0.4) and d.notional == pytest.approx(20_000)
-    assert d.risk_amount == pytest.approx(400) and d.risk_pct == pytest.approx(0.4)
+    assert d.risk_amount == pytest.approx(0.4 * 1120) and d.risk_pct == pytest.approx(0.448)
 
 
 def test_sizing_risk_binding_and_lot_rounding():
@@ -52,7 +54,9 @@ def test_sizing_risk_binding_and_lot_rounding():
     assert d.approved and d.quantity == 18181 and d.quantity == int(d.quantity)
     wide = Proposal("binance", "SOL/USDT", "crypto", "long", 100.0, 90.0)
     d2 = evaluate(wide, state(), L)
-    assert d2.sizing["binding_cap"] == "risk" and d2.quantity == pytest.approx(100.0)
+    # 1000 / (10 stop + 0.24 costs) = 97.65625
+    assert d2.sizing["binding_cap"] == "risk" and d2.quantity == pytest.approx(97.65625)
+    assert d2.risk_amount == pytest.approx(1000, abs=0.01)  # the full 1% INCLUDING costs
     assert floor_to_step(0.12345678, LOT_STEP["crypto"]) == 0.123456 and floor_to_step(-1, 1) == 0
 
 
@@ -60,7 +64,8 @@ def test_total_risk_budget_trims_size_and_then_blocks():
     # 4.7k of the 5k total budget used -> only 300 left for the new trade
     held = [pos(i, f"X{i}/USDT", qty=940, entry=100, stop=95, mark=100) for i in range(1, 2)]
     d = evaluate(Proposal("binance", "SOL/USDT", "crypto", "long", 100.0, 90.0), state(positions=held), L, {1: 0.0})
-    assert d.approved and d.sizing["risk_budget"] == pytest.approx(300) and d.quantity == pytest.approx(30)
+    assert d.approved and d.sizing["risk_budget"] == pytest.approx(300)
+    assert d.quantity == pytest.approx(300 / 10.24) and d.risk_amount == pytest.approx(300, abs=0.01)
     full = [pos(1, "X/USDT", qty=1000, entry=100, stop=95, mark=100)]  # 5000 open risk
     assert "total_risk" in failed(evaluate(BTC, state(positions=full), L))
 
@@ -70,6 +75,16 @@ def test_stop_loss_mandatory_and_sane(stop, why):
     d = evaluate(Proposal("binance", "BTC/USDT", "crypto", "long", 50_000.0, stop), state(), L)
     assert not d.approved and "stop_loss" in failed(d) and d.quantity == 0
     assert why in next(c.message for c in d.checks if c.rule == "stop_loss")
+
+
+def test_uneconomic_tight_stop_rejected():
+    # BTC with a 0.3% stop: round-trip costs 0.24% of price = 80% of the stop distance
+    tight = Proposal("binance", "BTC/USDT", "crypto", "long", 50_000.0, 49_850.0)
+    d = evaluate(tight, state(), L)
+    assert not d.approved and failed(d) == {"costs_vs_risk"}
+    # the same stop in forex is cheap enough (costs 0.014% of price)
+    fx = Proposal("twelvedata", "EUR/USD", "forex", "long", 1.1, 1.1 * 0.997)
+    assert evaluate(fx, state(), L).approved
 
 
 def test_short_stop_and_take_profit_sides():
@@ -179,7 +194,8 @@ def test_assess_persists_decision_events_and_signal_status(db):
         s.flush()
         sid = sig.id
     d = approve(signal_id=sid)
-    assert d["approved"] and d["decision_id"] and d["quantity"] == pytest.approx(200)  # notional cap 20k/100
+    # 1000 / (5 stop + 0.24 costs) = 190.839694 (below the 200 notional cap)
+    assert d["approved"] and d["decision_id"] and d["quantity"] == pytest.approx(190.839694)
     row = service.get_decision(d["decision_id"])
     assert row["usable"] and row["limits"]["max_risk_per_trade_pct"] == 1.0 and len(row["checks"]) >= 12
     with session_scope() as s:

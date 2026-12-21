@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 
 from astra.core.config import RiskLimits
+from astra.core.costs import round_trip_cost_per_unit
 
 # Smallest tradable increment per asset class (rounded down, never up).
 LOT_STEP = {"crypto": 1e-6, "forex": 1.0, "stock": 1.0, "etf": 1.0, "commodity": 0.01}
@@ -226,18 +227,28 @@ def evaluate(p: Proposal, state: PortfolioState, limits: RiskLimits,
               f"gross exposure {state.gross_exposure:.2f} of {eq * limits.max_gross_exposure_pct / 100:.2f}",
               round(state.gross_exposure, 2), round(eq * limits.max_gross_exposure_pct / 100, 2)))
 
+    # Costs: the risk budget must cover the stop distance PLUS expected
+    # round-trip fees and slippage, otherwise "1% risk" would really be more.
+    cost_unit = round_trip_cost_per_unit(p.entry, p.asset_class) if p.entry and p.entry > 0 else 0.0
+    if stop_ok:
+        share = cost_unit / dist * 100
+        add(Check("costs_vs_risk", share <= limits.max_cost_to_risk_pct,
+                  f"expected round-trip costs {share:.1f}% of the stop distance (limit {limits.max_cost_to_risk_pct}%)",
+                  round(share, 2), limits.max_cost_to_risk_pct))
+
     qty = 0.0
     sizing: dict[str, Any] = {"per_trade_risk": round(per_trade, 2), "total_risk_left": round(total_left, 2),
                               "gross_exposure_left": round(gross_left, 2)}
     if stop_ok and eq > 0:
         risk_budget = max(0.0, min(per_trade, total_left))
-        caps = {"risk": risk_budget / dist,
+        caps = {"risk": risk_budget / (dist + cost_unit),
                 "position_notional": eq * limits.max_position_notional_pct / 100 / p.entry,
                 "gross_exposure": max(0.0, gross_left) / p.entry}
         binding = min(caps, key=caps.get)
         step = LOT_STEP.get(p.asset_class, 1.0)
         qty = floor_to_step(caps[binding], step)
-        sizing.update({"stop_distance": round(dist, 10), "risk_budget": round(risk_budget, 2),
+        sizing.update({"stop_distance": round(dist, 10), "cost_per_unit": round(cost_unit, 10),
+                       "risk_budget": round(risk_budget, 2),
                        "qty_caps": {k: round(v, 8) for k, v in caps.items()}, "binding_cap": binding,
                        "lot_step": step})
         add(Check("size", qty > 0, f"quantity {qty} (binding cap: {binding}, lot step {step})", qty, f">= {step}"))
@@ -247,7 +258,7 @@ def evaluate(p: Proposal, state: PortfolioState, limits: RiskLimits,
     approved = all(c.passed for c in checks if c.blocking)
     if not approved:
         qty = 0.0
-    risk_amount = qty * dist if approved else 0.0
+    risk_amount = qty * (dist + cost_unit) if approved else 0.0  # loss at the stop, costs included
     notional = qty * p.entry if approved else 0.0
     return Decision(approved, qty, round(notional, 2), round(risk_amount, 2),
                     round(risk_amount / eq * 100, 4) if eq > 0 else 0.0, checks, sizing)

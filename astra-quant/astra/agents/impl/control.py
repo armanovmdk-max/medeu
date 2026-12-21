@@ -70,21 +70,49 @@ class RiskManager(Agent):
         return {"portfolio": st.summary(), "kill_switch": st.kill_switch, "decisions": out}
 
 
+class ExecutionOutput(BaseModel):
+    executed: list[dict[str, Any]]
+    not_executed: list[dict[str, Any]]
+    closed: list[dict[str, Any]]
+    notes: list[str]
+
+
 class ExecutionAgent(Agent):
     id = "execution_agent"
     name = "Execution Agent"
-    description = "Places risk-approved orders with the paper broker. Never live."
-    responsibilities = ["Create paper orders only for risk-approved signals",
-                        "Record fills with the price source used"]
+    description = ("Places risk-approved decisions with the PAPER broker on live quotes and manages open "
+                   "paper positions (stops/targets). Never live.")
+    responsibilities = ["Execute only Risk Engine approvals (the order guard refuses anything else)",
+                        "Fill on a fresh real quote: ask for buys, bid for sells, plus slippage and fees",
+                        "Skip a fill that drifted beyond a quarter of the stop distance",
+                        "Close positions whose stop-loss or take-profit was hit; record price sources"]
     requires = ("risk_manager",)
-    Output = EmptyOutput
+    Output = ExecutionOutput
 
     async def execute(self, ctx: CycleContext) -> dict:
+        from astra.paper import service as paper
+
         assert_paper_mode()
         approved = [d for d in ctx.out("risk_manager")["decisions"] if d["approved"]]
         self.input("approved_decisions", [d["decision_id"] for d in approved])
-        raise Blocked(f"paper broker is not available yet (Phase 6): {len(approved)} risk-approved "
-                      "decision(s) not executed; approvals expire unused")
+        executed, skipped = [], []
+        if not ctx.settings.paper_auto_execute:
+            skipped = [{"decision_id": d["decision_id"], "reason": "ASTRA_PAPER_AUTO_EXECUTE=false"} for d in approved]
+        else:
+            for d in approved:
+                try:
+                    f = await paper.execute_decision(ctx.market, d["decision_id"], f"agent:{self.id}")
+                    executed.append(f)
+                    self.note(f"filled {f['direction']} {f['quantity']} {f['symbol']} @ {f['fill']} "
+                              f"(stop {f['stop_loss']}, risk {f['initial_risk']})")
+                except Exception as e:  # noqa: BLE001 - one decision must not stop the others
+                    skipped.append({"decision_id": d["decision_id"], "reason": f"{type(e).__name__}: {e}"})
+                    self.note(f"decision {d['decision_id']} not executed: {e}", "warning")
+        m = await paper.manage_all(ctx.market, ctx.settings, ctx.risk_limits, f"agent:{self.id}",
+                                   refresh=ctx.settings.agent_refresh_data)
+        for c in m["closed"]:
+            self.note(f"closed {c['symbol']} by {c['reason']} @ {c['exit']}: net {c['net_pnl']}")
+        return {"executed": executed, "not_executed": skipped, "closed": m["closed"], "notes": m["notes"]}
 
 
 # ---------------------------------------------------------------- commander
@@ -237,8 +265,11 @@ class Auditor(Agent):
             bad_dec = s.scalar(select(func.count(RiskDecision.id)).where(
                 RiskDecision.approved.is_(True),
                 (RiskDecision.quantity.is_(None)) | (RiskDecision.stop_loss.is_(None))))
+            # executed/closed signals must trace back to an approved Risk Engine decision
+            approved_sig = select(RiskDecision.signal_id).where(RiskDecision.approved.is_(True),
+                                                                RiskDecision.signal_id.is_not(None))
             stray = s.scalar(select(func.count(Signal.id)).where(
-                Signal.status.in_(("approved", "executed"))))
+                Signal.status.in_(("approved", "executed", "closed")), Signal.id.not_in(approved_sig)))
         check("no_unapproved_execution", unguarded == 0 and stray == 0,
               f"opening orders without a risk decision: {unguarded}; signals approved outside the Risk Engine: {stray}",
               "critical")

@@ -28,13 +28,7 @@ from astra.analytics import indicators as ind
 from astra.analytics import performance as perf
 from astra.analytics.strategies import Template
 
-COSTS: dict[str, dict[str, float]] = {
-    "crypto": {"commission": 0.001, "spread": 0.0002},
-    "forex": {"commission": 0.00002, "spread": 0.0001},
-    "commodity": {"commission": 0.0001, "spread": 0.0003},
-    "stock": {"commission": 0.0005, "spread": 0.0002},
-    "etf": {"commission": 0.0005, "spread": 0.0001},
-}
+from astra.core.costs import COSTS  # noqa: E402  (shared with the Risk Engine and paper broker)
 CASH = 10_000_000  # large notional so whole-unit sizing never distorts % results
 
 

@@ -40,6 +40,9 @@ class RiskLimits(BaseSettings):
     max_stop_distance_pct: float = Field(15.0, gt=0, le=30.0)
     # An approval is usable for one order within this many minutes.
     decision_ttl_min: int = Field(15, ge=1, le=60)
+    # Expected round-trip costs (fees + slippage) may use at most this share of
+    # the stop distance; tighter stops are uneconomic and rejected.
+    max_cost_to_risk_pct: float = Field(35.0, gt=0, le=100.0)
     require_stop_loss: bool = True
 
     @field_validator("require_stop_loss")
@@ -66,6 +69,10 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     paper_starting_equity: float = Field(100_000.0, gt=0)
+    # Seconds between checks of open paper positions against live quotes (0 = off).
+    paper_monitor_interval_s: int = Field(60, ge=0, le=3600)
+    # Execution Agent places risk-approved agent signals with the paper broker.
+    paper_auto_execute: bool = True
     base_currency: str = "USD"
 
     # Provider endpoints. data-api.binance.vision is Binance's official public
