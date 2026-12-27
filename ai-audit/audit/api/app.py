@@ -30,6 +30,18 @@ HEADERS = {
 }
 
 
+class Interface(StaticFiles):
+    """File types are fixed here: Windows takes them from the registry, where .js may be plain text."""
+
+    TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+
+    def file_response(self, full_path: Any, *args: Any, **kw: Any) -> Response:
+        r = super().file_response(full_path, *args, **kw)
+        if (t := self.TYPES.get(Path(full_path).suffix)) and "content-type" in r.headers:
+            r.headers["content-type"] = t
+        return r
+
+
 async def _backups(hours: int) -> None:
     while True:
         await asyncio.sleep(hours * 3600)
@@ -103,7 +115,7 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(FRONTEND / "index.html")
+        return FileResponse(FRONTEND / "index.html", media_type="text/html")
 
-    app.mount("/", StaticFiles(directory=FRONTEND), name="static")
+    app.mount("/", Interface(directory=FRONTEND), name="static")
     return app

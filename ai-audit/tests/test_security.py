@@ -1,5 +1,6 @@
 """Every API operation is tried as a stranger, as a viewer and as a person from another business."""
 
+import mimetypes
 import re
 from pathlib import Path
 
@@ -104,3 +105,15 @@ def test_uploaded_file_is_never_run_as_a_page(server):  # noqa: F811
     assert "/" not in d["name"] and ".." not in d["name"]
     f = c.get(f"/api/documents/{d['id']}/file")
     assert f.headers["x-content-type-options"] == "nosniff" and f.headers["content-disposition"].startswith("attachment")
+
+
+def test_interface_does_not_depend_on_file_types_of_the_computer(server, monkeypatch):  # noqa: F811
+    """Windows keeps file types in the registry. With `text/plain` for .js the browser refuses to run the interface."""
+    mimetypes.init()
+    monkeypatch.setitem(mimetypes.types_map, ".js", "text/plain")
+    monkeypatch.setitem(mimetypes.types_map, ".css", "text/plain")
+    monkeypatch.setitem(mimetypes._db.types_map[True], ".js", "text/plain")
+    monkeypatch.setitem(mimetypes._db.types_map[True], ".css", "text/plain")
+    c = server()
+    got = {p: c.get(p).headers["content-type"].split(";")[0] for p in ("/", "/js/app.js", "/js/views/command.js", "/css/app.css", "/icon.svg")}
+    assert got == {"/": "text/html", "/js/app.js": "text/javascript", "/js/views/command.js": "text/javascript", "/css/app.css": "text/css", "/icon.svg": "image/svg+xml"}
