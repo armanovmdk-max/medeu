@@ -1,0 +1,88 @@
+"""Shared vocabulary: record kinds, categories, document types, sources."""
+
+from __future__ import annotations
+
+KINDS = {
+    "sale": "Продажа / выручка", "refund": "Возврат", "void": "Отмена", "discount": "Скидка",
+    "purchase": "Закупка (накладная)", "receipt": "Поступление на склад", "writeoff": "Списание",
+    "transfer": "Перемещение", "stock_book": "Остаток по учёту", "stock_fact": "Остаток фактический",
+    "expense": "Расход", "payroll": "Зарплата", "shift": "Смена",
+    "cash_open": "Касса: остаток на начало", "cash_close": "Касса: остаток на конец", "cash_in": "Касса: приход",
+    "cash_out": "Касса: расход", "cash_deposit": "Инкассация", "bank_in": "Банк: поступление",
+    "bank_out": "Банк: списание", "receivable": "Дебиторская задолженность", "payable": "Кредиторская задолженность",
+    "recipe": "Техкарта: норма", "visits": "Количество гостей", "total": "Итог в документе", "note": "Заметка",
+}
+# kinds that make no sense without an amount of money
+MONEY_KINDS = {"sale", "refund", "void", "discount", "purchase", "writeoff", "expense", "payroll", "cash_open",
+               "cash_close", "cash_in", "cash_out", "cash_deposit", "bank_in", "bank_out", "receivable", "payable",
+               "total"}
+UNDATED_KINDS = {"recipe", "note"}
+
+EXPENSE_CATEGORIES = {
+    "rent": "Аренда", "electricity": "Электроэнергия", "water": "Вода", "gas": "Газ / отопление",
+    "utilities": "Коммунальные (общие)", "salary": "Зарплата", "purchases": "Закупки", "repair": "Ремонт",
+    "maintenance": "Обслуживание", "taxes": "Налоги", "marketing": "Реклама", "bank_fees": "Банк и эквайринг",
+    "transport": "Транспорт и доставка", "household": "Хозтовары", "communication": "Связь и интернет",
+    "loan": "Кредиты и проценты", "owner": "Изъятия собственника", "other_out": "Прочие расходы",
+    "unclassified_out": "Не классифицировано",
+}
+INCOME_CATEGORIES = {
+    "visits": "Посещения", "rent_in": "Аренда", "services": "Услуги", "goods": "Продажа товаров",
+    "kitchen": "Кухня", "bar": "Бар", "other_in": "Другие поступления", "unclassified_in": "Не классифицировано",
+}
+UTILITIES = ("electricity", "water", "gas", "utilities")
+DEFAULT_FIXED = ("rent", "salary", "communication", "maintenance", "loan", "taxes")
+# below the operating line: shown in cash flow, not in profit
+NON_OPERATING = ("owner",)
+
+DOC_TYPES = {
+    "sales": "Продажи", "refunds": "Возвраты", "voids": "Отмены", "discounts": "Скидки", "purchases": "Накладные / закупки",
+    "receipts": "Поступления на склад", "writeoffs": "Списания", "transfers": "Перемещения", "stock": "Остатки / инвентаризация",
+    "expenses": "Расходы", "payroll": "Зарплата", "shifts": "Смены", "cash": "Кассовый отчёт", "bank": "Банковская выписка",
+    "debts": "Задолженности", "recipes": "Техкарты", "journal": "Журнал ручного учёта", "mixed": "Смешанный документ",
+    "unknown": "Не определён",
+}
+JOURNAL_KINDS = {
+    "cash": "Кассовый журнал", "expenses": "Журнал расходов", "purchases": "Журнал закупок", "sales": "Журнал продаж",
+    "payroll": "Журнал сотрудников", "debts": "Журнал долгов", "stock": "Журнал складского учёта",
+    "purchase_note": "Рукописные накладные", "shifts": "Журнал смен", "mixed": "Смешанный / другой журнал",
+}
+SOURCES = {
+    "iiko": "iikoChain", "pos": "Касса / ККМ", "1c": "1С", "bank": "Банк", "file": "Файл", "paper": "Бумажный журнал",
+}
+PAYMENTS = {"cash": "Наличные", "card": "Карта", "transfer": "Перевод"}
+BUSINESS_KINDS = {
+    "restaurant": "Ресторан", "cafe": "Кафе", "banya": "Баня", "shop": "Магазин", "trade": "Торговая компания",
+    "production": "Производство", "service": "Сервисная компания", "other": "Другой бизнес",
+}
+FLAGS = {
+    "illegible": "неразборчиво", "date_inferred": "дата выведена", "no_date": "нет даты", "no_amount": "нет суммы",
+    "low_conf": "низкая уверенность", "no_category": "категория не определена", "amount_mismatch": "сумма не совпадает с исходным текстом",
+    "bad_date": "дата не распознана", "not_in_total": "не входит в итог", "edited": "исправлено вручную",
+    "future_date": "дата в будущем", "bad_number": "число не распознано", "out_of_period": "вне периода журнала",
+}
+RECORD_STATUSES = {"recognized": "Распознано", "review": "Ожидает проверки", "confirmed": "Подтверждено",
+                   "rejected": "Отклонено"}
+
+# Only unambiguous words. Anything else stays unclassified: categories are not guessed.
+EXPENSE_WORDS = {
+    "rent": ("аренд",), "electricity": ("электр", "свет ", "за свет"), "water": ("вода ", "водоснаб", "водоканал", "за воду"),
+    "gas": ("газ ", "за газ", "отоплен", "теплоснаб", "дрова", "уголь"), "utilities": ("коммунал", "ком. услуг", "ксқ", "кск", "оси "),
+    "salary": ("зарплат", "з/п", "зп ", "аванс сотр", "оклад", "премия", "жалақы"), "repair": ("ремонт",),
+    "maintenance": ("обслуживан", "техобслуж", "заправка картридж"), "taxes": ("налог", "ндс", "кпн", "ипн", "соц. отч", "осмс", "опв"),
+    "marketing": ("реклам", "таргет", "маркетинг", "инстаграм", "instagram", "2гис"),
+    "bank_fees": ("эквайр", "комиссия банка", "банковск", "рко"), "transport": ("такси", "доставк", "гсм", "бензин", "транспорт"),
+    "household": ("хозтовар", "моющ", "салфет", "бытов"), "communication": ("интернет", "связь", "телефон"),
+    "loan": ("кредит", "займ", "процент"), "owner": ("собственник", "учредител", "дивиденд", "хозяину", "изъят"),
+    "purchases": ("закуп", "продукты", "поставщик", "товар"),
+}
+
+
+def classify_expense(*texts: str | None) -> str | None:
+    s = " " + " ".join(t for t in texts if t).lower().replace("ё", "е") + " "
+    hits = [cat for cat, words in EXPENSE_WORDS.items() if any(w in s for w in words)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def label(kind: str) -> str:
+    return KINDS.get(kind, kind)

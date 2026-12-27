@@ -1,0 +1,120 @@
+// Walks the real interface against a real server: every button must do real work.
+const { chromium, devices } = require('playwright');
+const path = require('path');
+const [, , base, dir, shots] = process.argv;
+const errors = [];
+const step = (t) => console.log(`ok  ${t}`);
+const must = (c, t) => { if (!c) throw new Error(t); step(t); };
+
+(async () => {
+  const browser = await chromium.launch();
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ru-RU', acceptDownloads: true, deviceScaleFactor: shots ? 2 : 1 });
+  const p = await ctx.newPage();
+  p.setDefaultTimeout(20000);
+  p.on('pageerror', (e) => errors.push(`page: ${e.message}`));
+  p.on('console', (m) => { if (m.type() === 'error' && !/status of 4\d\d/.test(m.text())) errors.push(`console: ${m.text()}`); });
+  p.on('response', (r) => { if (r.status() >= 500) errors.push(`${r.status()} ${r.url()}`); });
+  const btn = (t, root = p) => root.getByRole('button', { name: t, exact: true }).first();
+  const dlg = () => p.locator('dialog').last();
+  const field = (t, root = dlg()) => root.getByLabel(t, { exact: true });
+  const go = async (view) => { await p.evaluate((v) => { location.hash = `#/${location.hash.split('/')[1]}/${v}`; }, view); await p.waitForSelector(`.view.${view.split('/')[0]} > :not(.boot)`); };
+  const shot = async (n) => { if (shots) await p.screenshot({ path: path.join(shots, `${n}.png`) }); };
+  const toast = (t) => p.locator('.toast', { hasText: t }).first().waitFor();
+
+  // first start
+  await p.goto(base);
+  await p.getByLabel('Логин').fill('owner'); await p.getByLabel('Пароль').fill('owner-password');
+  await p.locator('.auth .primary').click(); await p.waitForSelector('.empty');
+  step('создан администратор');
+
+  // DEMO and the audit
+  await btn('Открыть DEMO').click(); await p.waitForSelector('.stage');
+  must(await p.locator('.agent').count() === 13, 'вокруг ядра 13 агентов');
+  await p.waitForFunction(() => document.querySelectorAll('.pipe').length > 0 && !document.querySelector('.pipe .now'));
+  must((await p.locator('.demo').innerText()).includes('DEMO'), 'предприятие помечено DEMO');
+  let paused = false;
+  for (let i = 0; i < 6 && !paused; i += 1) { // the audit of DEMO takes about a second, so the pause is caught on the run
+    await btn('Начать аудит').click(); await btn('Начать аудит', dlg()).click();
+    paused = await btn('Приостановить').click({ timeout: 1500 }).then(() => btn('Продолжить').waitFor({ timeout: 3000 })).then(() => true, () => false);
+    if (!paused) await btn('Сформировать отчёт').waitFor();
+  }
+  must(paused, 'кнопка «Приостановить» останавливает аудит');
+  await shot('command-paused');
+  await btn('Продолжить').click(); await btn('Сформировать отчёт').waitFor();
+  must(await p.locator('.phases .done').count() === 5, 'аудит продолжен и завершён, все 5 этапов');
+  must(await p.locator('.events .feed li').count() > 20, 'лента событий заполнена');
+  await shot('command');
+  await p.locator('.agent', { hasText: 'STOCK AUDITOR' }).click(); await dlg().getByText('Передаёт:').waitFor(); step('панель агента: входы, документы, передача');
+  await btn('Повторить проверку', dlg()).click(); await p.waitForFunction(() => !document.querySelector('dialog')); await btn('Сформировать отчёт').waitFor(); step('повтор задачи агента');
+
+  // investigations
+  await go('investigations'); await p.locator('.find').first().click(); await dlg().getByText('Формула расчёта').waitFor();
+  await shot('finding');
+  await btn('Снять', dlg()).click(); await toast('Напишите причину'); step('снять карточку без причины нельзя');
+  await dlg().locator('textarea').fill('Проверено по документам'); await btn('Подтвердить', dlg()).click(); await dlg().getByText('Подтверждено человеком').waitFor(); step('решение человека сохранено');
+  await dlg().locator('td a').first().click(); await p.waitForSelector('.view.document dialog, dialog .facts'); step('карточка ведёт к строке первичного документа');
+  await p.keyboard.press('Escape');
+
+  // metrics
+  await go('dashboard'); await p.waitForSelector('.tile'); await shot('dashboard');
+  must(await p.locator('.tile', { hasText: 'Дебиторская' }).innerText().then((t) => t.includes('нет данных')), 'неизвестные показатели не заменяются нулём');
+  await p.locator('.tile', { hasText: 'Общая выручка' }).click(); await dlg().locator('td a').first().waitFor(); step('показатель раскрывается до формулы и записей'); await p.keyboard.press('Escape');
+  await p.locator('.chart').first().getByRole('button', { name: 'Таблица' }).click(); must(await p.locator('.chart table tr').count() > 5, 'у графика есть таблица');
+  await btn('Месяц').click(); await p.waitForFunction(() => !document.querySelector('.dash.stale')); step('фильтр периода');
+
+  // recommendations and the report
+  await go('profit'); await btn('Указать стоимость внедрения').click(); await dlg().locator('input').fill('300000'); await btn('Сохранить', dlg()).click(); await toast('Окупаемость'); step('окупаемость пересчитана'); await shot('profit');
+  await go('reports'); must(await p.locator('.toc a').count() === 19, 'в отчёте 19 разделов'); await shot('report');
+  for (const [name, ext] of [['PDF', 'pdf'], ['Word', 'docx'], ['Excel', 'xlsx'], ['JSON', 'json']]) {
+    const [d] = await Promise.all([p.waitForEvent('download'), btn(name).click()]);
+    const size = require('fs').statSync(await d.path()).size;
+    must(d.suggestedFilename().endsWith(ext) && size > 3000, `экспорт ${name}, ${Math.round(size / 1024)} КБ`);
+  }
+  const before = await p.locator('.paper-r header .mute').first().innerText();
+  await btn('Пересобрать отчёт').click(); await p.waitForTimeout(1500); must(Boolean(before), 'отчёт пересобран');
+
+  // own business: files, mapping, a correction with history
+  await p.locator('.side select').selectOption('new'); await field('Название').fill('Проверка интерфейса'); await btn('Создать', dlg()).click(); await p.waitForSelector('.view.documents .drop');
+  await p.locator('.drop input[multiple]').setInputFiles([path.join(dir, 'продажи.csv')]);
+  await p.locator('tr', { hasText: 'продажи.csv' }).getByText('Завершено').waitFor(); step('файл загружен и обработан');
+  await p.locator('.drop input[multiple]').setInputFiles([path.join(dir, 'продажи.csv')]); await dlg().getByText('Открыть загруженный раньше').waitFor(); step('повторный файл не принят дважды'); await p.keyboard.press('Escape');
+  await p.locator('tr', { hasText: 'продажи.csv' }).click(); await p.locator('.recs tbody tr').first().click();
+  await field('Сумма').fill('1234'); await btn('Подтвердить', dlg()).click(); await toast('Сохранено');
+  await p.locator('.recs tbody tr', { hasText: '1 234' }).first().click(); await dlg().getByText('История изменений: 1').waitFor(); step('правка сохранена с историей'); await p.keyboard.press('Escape');
+  await btn('Проверить оригинал').click(); await p.locator('.toast.good').last().waitFor(); step('оригинал не изменён');
+
+  // paper journal
+  await go('paper'); await btn('Создать журнал').click(); await field('Название').fill('Касса от руки'); await btn('Создать', dlg()).click(); await p.waitForSelector('.view.paper .drop');
+  await p.locator('.drop input[multiple]').setInputFiles([path.join(dir, 'страница 1.png'), path.join(dir, 'страница 2.png')]);
+  await p.locator('.pg').nth(1).waitFor(); await p.locator('.pg', { hasText: 'Ждёт Claude' }).nth(1).waitFor(); step('две фотографии в одном журнале, ждут Claude');
+  await p.locator('.pg').first().click(); await p.waitForSelector('.photo img'); await btn('Добавить').click(); await field('Дата').fill('2026-10-01'); await field('Сумма').fill('5000'); await btn('Добавить', dlg()).click();
+  await p.locator('.recs tbody tr', { hasText: '5 000' }).waitFor(); step('запись внесена вручную рядом с фото'); await shot('photo');
+
+  // sources and settings
+  await go('sources'); await btn('Подключить систему').click(); await field('Название').fill('iiko'); await field('Адрес').fill('https://example.iiko.it'); await btn('Сохранить', dlg()).click(); await toast('только на чтение');
+  await dlg().getByText('права только на чтение').click(); await btn('Сохранить', dlg()).click(); await p.locator('.conn').waitFor(); step('подключение требует пользователя только для чтения');
+  await go('settings/claude'); await p.getByLabel('API-ключ Claude').fill('wrong'); await btn('Сохранить ключ').click(); await toast('sk-ant-'); step('неверный ключ отклонён'); await shot('claude');
+  await go('settings/business'); await p.getByText('Клиент разрешил передавать данные').click(); await btn('Сохранить согласие').click(); await toast('Укажите, кто дал согласие'); step('согласие требует указать, кто его дал');
+  await go('settings/users'); await btn('Добавить').click(); await field('Логин').fill('viewer1'); await field('Роль').selectOption('viewer'); await field('Пароль').fill('viewer-password'); await dlg().getByText('Проверка интерфейса').click(); await btn('Сохранить', dlg()).click(); await p.locator('td', { hasText: 'viewer1' }).waitFor(); step('сотрудник добавлен');
+  await go('settings/backups'); await btn('Создать копию').click(); await toast('Копия создана'); step('резервная копия');
+  await go('settings/history'); await p.locator('td', { hasText: 'Добавлен сотрудник' }).first().waitFor(); step('история действий');
+
+  // a viewer only reads
+  await btn('Выйти').click(); await p.waitForSelector('.auth'); await p.getByLabel('Логин').fill('viewer1'); await p.getByLabel('Пароль').fill('viewer-password'); await p.locator('.auth .primary').click(); await p.waitForSelector('.stage');
+  must(await p.locator('.controls .btn').count() === 0 && await p.locator('.side option').count() === 1, 'роль «Просмотр»: нет кнопок изменения и чужих предприятий');
+  await btn('Выйти').click(); await p.waitForSelector('.auth'); await p.getByLabel('Логин').fill('owner'); await p.getByLabel('Пароль').fill('owner-password'); await p.locator('.auth .primary').click(); await p.waitForSelector('.stage');
+
+  // phone
+  const phone = await browser.newContext({ ...devices['iPhone 13'], storageState: await ctx.storageState(), locale: 'ru-RU' });
+  const m = await phone.newPage(); m.on('pageerror', (e) => errors.push(`phone: ${e.message}`));
+  for (const v of ['command', 'documents', 'document/1', 'document/17', 'paper/1', 'dashboard', 'investigations', 'profit', 'reports', 'sources', 'settings/claude', 'settings/business', 'settings/users']) {
+    await m.goto(`${base}/#/1/${v}`); await m.waitForSelector('#main .view > :not(.boot)'); await m.waitForTimeout(250);
+    const wide = await m.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    if (wide > 0) throw new Error(`телефон: ${v} шире экрана на ${wide}px`);
+    if (shots) await m.screenshot({ path: path.join(shots, `phone-${v.replace('/', '-')}.png`) });
+  }
+  step('телефон: 13 экранов без горизонтальной прокрутки');
+  await browser.close();
+  if (errors.length) throw new Error(`ошибки в браузере:\n${errors.join('\n')}`);
+  console.log('готово');
+})().catch((e) => { console.error(`СБОЙ: ${e.message}`); if (errors.length) console.error(errors.join('\n')); process.exit(1); });

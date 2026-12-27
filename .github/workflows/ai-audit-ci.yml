@@ -1,0 +1,65 @@
+name: ai-audit CI
+
+on:
+  push:
+    paths: ["ai-audit/**", ".github/workflows/ai-audit-ci.yml"]
+  pull_request:
+    paths: ["ai-audit/**", ".github/workflows/ai-audit-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.11", "3.13"]
+    defaults:
+      run:
+        working-directory: ai-audit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: ai-audit/requirements.txt
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff
+      - name: Lint
+        run: ruff check audit tests
+      - name: Tests (Claude, 1C and iiko are replaced by local emulators)
+        run: python -m pytest -n 4 -rs
+
+  ui:
+    name: interface (headless Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ai-audit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: ai-audit/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          npm install -g playwright@1
+          playwright install --with-deps chromium
+      - name: Every section and button, desktop and phone
+        run: python -m pytest -m ui -o addopts="" -s -rs
