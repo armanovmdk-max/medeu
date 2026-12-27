@@ -18,7 +18,7 @@ from audit.agents.registry import AGENTS, SPECIALISTS, system_prompt
 from audit.agents.tools import brief, make_tools, unknown_numbers
 from audit.ai.anonymizer import Anonymizer
 from audit.ai.client import ClaudeClient, ClaudeError, ClaudeUnavailable, Context, Usage, load_settings
-from audit.core.queue import MAX_ATTEMPTS, TemporaryError
+from audit.core.queue import MAX_ATTEMPTS, TemporaryError, in_thread
 from audit.db.models import Audit, Business, Document, Finding, Recommendation, Record, Report
 from audit.db.session import session_scope
 from audit.engine import taxonomy as tx
@@ -113,10 +113,6 @@ class Summary(BaseModel):
 
 
 # ---------- task context ----------
-class Interrupted(Exception):
-    """The audit was paused or stopped."""
-
-
 @dataclass
 class Task:
     id: int
@@ -136,7 +132,7 @@ class Task:
     review: bool = False
 
     async def checkpoint(self) -> None:
-        await asyncio.to_thread(self.step, None)
+        await in_thread(self.step, None)
 
 
 class Work:
@@ -157,21 +153,21 @@ class Work:
         if not t.use_ai:
             ai["reason"] = "Аудит запущен без Claude."
             return None
-        why = await asyncio.to_thread(self.claude.problem, t.business_id, False)
+        why = await in_thread(self.claude.problem, t.business_id, False)
         if why:
             ai.update(status="off", reason=why)
             return None
-        s = await asyncio.to_thread(load_settings)
-        anon = await asyncio.to_thread(Anonymizer.for_business, t.business_id, s.anonymize)
+        s = await in_thread(load_settings)
+        anon = await in_thread(Anonymizer.for_business, t.business_id, s.anonymize)
         text = json.dumps(anon.hide(data), ensure_ascii=False, default=_plain)
         used = [text]
         kit = make_tools(t.ledger(), anon, used) if tools else None
 
         async def on_step(x: str) -> None:
-            await asyncio.to_thread(t.step, f"Claude запрашивает данные — {x}"[:290])
+            await in_thread(t.step, f"Claude запрашивает данные — {x}"[:290])
 
         ctx = Context(f"agent:{t.key}", business_id=t.business_id, audit_id=t.audit_id, agent=t.agent, on_step=on_step, checkpoint=t.checkpoint)
-        await asyncio.to_thread(t.step, "Анализ Claude")
+        await in_thread(t.step, "Анализ Claude")
         usage = Usage()
         try:
             ans, usage = await self.claude.ask(ctx, system or system_prompt(t.agent, extra), text, schema, tools=kit)
@@ -228,7 +224,7 @@ class Work:
                     for a in (*SPECIALISTS, "finance", "fraud")]
             return {"coverage": cov, "documents": st, "sources": src, "plan": plan}
 
-        t.result.update(await asyncio.to_thread(survey))
+        t.result.update(await in_thread(survey))
         cov = t.result["coverage"]
         t.records = cov["records"]
         n = sum(t.result["documents"].values())
@@ -250,13 +246,13 @@ class Work:
             with session_scope() as db:
                 return list(db.scalars(select(Document.id).where(Document.business_id == t.business_id, Document.status == "waiting_ai")))
 
-        if t.use_ai and not await asyncio.to_thread(self.claude.problem, t.business_id, True):
-            for d in await asyncio.to_thread(waiting_ai):
-                await asyncio.to_thread(self.submit_document, d)
-        while ids := await asyncio.to_thread(pending):
-            await asyncio.to_thread(t.step, f"Ожидаю обработку: {plural(len(ids), 'документ', 'документа', 'документов')}")
+        if t.use_ai and not await in_thread(self.claude.problem, t.business_id, True):
+            for d in await in_thread(waiting_ai):
+                await in_thread(self.submit_document, d)
+        while ids := await in_thread(pending):
+            await in_thread(t.step, f"Ожидаю обработку: {plural(len(ids), 'документ', 'документа', 'документов')}")
             await asyncio.sleep(1)
-        await asyncio.to_thread(t.ledger, True)  # new documents have arrived: read the data again
+        await in_thread(t.ledger, True)  # new documents have arrived: read the data again
 
         def quality() -> dict[str, Any]:
             with session_scope() as db:
@@ -266,7 +262,7 @@ class Work:
                 return {"unread": [{"id": d.id, "name": d.name, "status": d.status, "why": d.error or "; ".join(d.problems[:2])} for d in docs if d.status in ("error", "waiting_ai")],
                         "unconfirmed": [{"id": i, "name": next((d.name for d in docs if d.id == i), ""), "rows": n} for i, n in sorted(left.items(), key=lambda x: -x[1])]}
 
-        q = await asyncio.to_thread(quality)
+        q = await in_thread(quality)
         t.result.update(q)
         rows = sum(x["rows"] for x in q["unconfirmed"])
         await self._detect(t)
@@ -289,26 +285,26 @@ class Work:
             t.documents |= {det.led.by_id[i].document_id for i in det.seen}
             t.result["limits"] = det.limits
 
-        await asyncio.to_thread(go)
+        await in_thread(go)
         return det
 
     async def specialist(self, t: Task) -> None:
         det = await self._detect(t)
-        fs = await asyncio.to_thread(cards.load, t.audit_id, t.agent)
+        fs = await in_thread(cards.load, t.audit_id, t.agent)
         t.result["summary"] = _auto_summary(t, fs, det)
         if t.records:
             await self._analyse(t, {"что_не_удалось_проверить": det.limits})
 
     async def _analyse(self, t: Task, extra: dict[str, Any]) -> None:
-        fs = await asyncio.to_thread(cards.load, t.audit_id, t.agent)
-        other = await asyncio.to_thread(cards.load, t.audit_id) if t.agent in ("fraud", "finance") else []
-        data = await asyncio.to_thread(lambda: {
+        fs = await in_thread(cards.load, t.audit_id, t.agent)
+        other = await in_thread(cards.load, t.audit_id) if t.agent in ("fraud", "finance") else []
+        data = await in_thread(lambda: {
             **self._facts(t, t.agent), **extra, "вопросы_руководителя": t.inputs.get("focus", []), "готовые_карточки": self._cards(t, fs),
             "карточки_коллег": [{"номер": f["number"], "название": f["title"], "сумма": f["amount"]} for f in other if f["agent"] != t.agent][:40]})
         ans = await self.ask(t, "Объясни готовые карточки. Проверь по записям вопросы руководителя. Новую гипотезу предлагай, только если нашёл записи-доказательства.", data, Analysis, tools=True)
         if ans is None:
             return
-        await asyncio.to_thread(self._apply, t, ans)
+        await in_thread(self._apply, t, ans)
 
     def _apply(self, t: Task, ans: Analysis) -> None:
         led, rejected = t.ledger(), 0
@@ -361,13 +357,13 @@ class Work:
             t.documents = {d for f in fs for d in f["documents"]}
             return cards.load(t.audit_id), count
 
-        fs, count = await asyncio.to_thread(control)
+        fs, count = await in_thread(control)
         t.result.update(count=count, disputed={})
         t.result["summary"] = (f"Пересчитано карточек: {len(fs)}. Подтвердились: {count['passed']}, нужно решение человека: {count['needs_human']}, не подтвердились: {count['failed']}.")
         live = [f for f in fs if f["qc"] != "failed"]
         if not live:
             return
-        data = await asyncio.to_thread(lambda: {"карточки": [{k: v for k, v in c.items() if k != "уверенность"} for c in self._cards(t, live, rows=14, limit=40)]})
+        data = await in_thread(lambda: {"карточки": [{k: v for k, v in c.items() if k != "уверенность"} for c in self._cards(t, live, rows=14, limit=40)]})
         ans = await self.ask(t, "Проверь каждую карточку независимо. agree — вывод следует из записей; doubt — нужны ещё документы; reject — вывод не следует из записей или есть "
                                 "очевидное обычное объяснение. В reason назови конкретную причину.", data, Control)
         if ans is None:
@@ -393,10 +389,10 @@ class Work:
     async def recheck(self, t: Task) -> None:
         """The author answers the objections of the controller."""
         why = {d["number"]: d["reason"] for d in t.inputs.get("disputed", [])}
-        fs = [f for f in await asyncio.to_thread(cards.load, t.audit_id, t.agent) if f["number"] in why]
+        fs = [f for f in await in_thread(cards.load, t.audit_id, t.agent) if f["number"] in why]
         t.records = len({i for f in fs for i in f["records"]})
         t.documents = {d for f in fs for d in f["documents"]}
-        data = await asyncio.to_thread(lambda: {"возражения": why, "карточки": self._cards(t, fs, rows=20)})
+        data = await in_thread(lambda: {"возражения": why, "карточки": self._cards(t, fs, rows=20)})
         ans = await self.ask(t, "Независимый контролёр не согласен с твоими карточками. Перепроверь записи инструментами. keep — вывод верен, приведи довод; withdraw — контролёр прав.", data, Recheck, tools=True)
         kept = gone = 0
         with session_scope() as db:
@@ -431,12 +427,12 @@ class Work:
             return [{"rule": r.rule, "название": r.title, "проблема": r.problem, "причина": r.cause, "решение": r.solution, "экономия_в_месяц": r.saving_month, "прибыль_в_месяц": r.profit_month,
                      "разовый_эффект": r.once, "вид": r.saving_kind, "расчёт": r.formula} for r in items]
 
-        items = await asyncio.to_thread(calc)
+        items = await in_thread(calc)
         t.result["count"] = len(items)
         t.result["summary"] = f"Рекомендаций: {len(items)}." + ("" if items else " Данных для расчёта экономии не хватает.")
         if not items:
             return
-        ans = await self.ask(t, "Для каждой рекомендации напиши условия, риски и первый шаг. Новых сумм не называй.", {**await asyncio.to_thread(self._facts, t, "profit"), "рекомендации": items}, Advice)
+        ans = await self.ask(t, "Для каждой рекомендации напиши условия, риски и первый шаг. Новых сумм не называй.", {**await in_thread(self._facts, t, "profit"), "рекомендации": items}, Advice)
         if ans:
             t.result["ai_summary"] = ans.summary
             notes = {n.rule: n.comment for n in ans.notes if not cards.accuses(n.comment)}
@@ -447,18 +443,18 @@ class Work:
     async def report(self, t: Task) -> None:
         from audit.reports import build
 
-        await asyncio.to_thread(t.step, "Сборка отчёта", len(t.ledger().rows))
-        data = await asyncio.to_thread(build.build, t.audit_id, t.ledger())
-        fs = [f for f in await asyncio.to_thread(cards.load, t.audit_id) if f["qc"] != "failed" and f["decision"] != "dismissed"]
+        await in_thread(t.step, "Сборка отчёта", len(t.ledger().rows))
+        data = await in_thread(build.build, t.audit_id, t.ledger())
+        fs = [f for f in await in_thread(cards.load, t.audit_id) if f["qc"] != "failed" and f["decision"] != "dismissed"]
         t.records, t.documents = len(t.ledger().rows), {r.document_id for r in t.ledger().rows}
         ans = await self.ask(t, "Напиши главный вывод и план действий. Каждый шаг опирай на номера карточек или коды рекомендаций. Сначала то, что останавливает потери.", {
-            **await asyncio.to_thread(self._facts, t, "finance"), "итоги": data["totals"],
+            **await in_thread(self._facts, t, "finance"), "итоги": data["totals"],
             "карточки": [{"номер": f["number"], "название": f["title"], "сумма": f["amount"], "категория": cards.CATEGORIES[f["category"]], "контроль": cards.QC[f["qc"]]} for f in fs][:60],
             "рекомендации": [{k: r[k] for k in ("rule", "title", "saving_month", "profit_month", "once", "days", "priority")} for r in data["recommendations"]],
             "не_проверено": data["limits"][:20]}, Summary)
         if ans and not cards.accuses(ans.main):
             build.apply_ai(data, ans.model_dump())
-        data["ai"] = await asyncio.to_thread(build.ai_usage, t.audit_id)
+        data["ai"] = await in_thread(build.ai_usage, t.audit_id)
         with session_scope() as db:
             db.add(Report(audit_id=t.audit_id, data=data))
         t.result["summary"] = f"Отчёт готов: разделов {len(data['sections'])}, карточек {len(fs)}, рекомендаций {len(data['recommendations'])}."

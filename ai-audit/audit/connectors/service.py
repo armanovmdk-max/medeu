@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import calendar
 from collections.abc import Callable
 from datetime import date, timedelta
@@ -16,7 +15,7 @@ from audit.connectors.onec import OneC
 from audit.connectors.transport import ConnectorError, WriteForbidden
 from audit.core import vault
 from audit.core.events import emit
-from audit.core.queue import JobQueue, TemporaryError
+from audit.core.queue import JobQueue, TemporaryError, in_thread
 from audit.db.models import Connection, Document, Record, utcnow
 from audit.db.session import session_scope
 from audit.documents import storage
@@ -51,7 +50,7 @@ class ConnectorService:
         with session_scope() as db:
             c = db.get(Connection, connection_id)
         try:
-            async with await asyncio.to_thread(self._open, c) as x:
+            async with await in_thread(self._open, c) as x:
                 text, status = await x.test(), "ok"
         except (ConnectorError, TemporaryError, WriteForbidden, vault.VaultError) as e:
             text, status = str(e), "error"
@@ -82,13 +81,13 @@ class ConnectorService:
         self._mark(connection_id, "sync", "Идёт загрузка")
         emit("sync.started", f"{c.name}: загрузка за {start:%d.%m.%Y} — {end:%d.%m.%Y}. Только чтение", business_id=c.business_id)
         try:
-            async with await asyncio.to_thread(self._open, c) as x:
+            async with await in_thread(self._open, c) as x:
                 for ds in chosen:
                     parts = months(start, end)
                     for m1, m2 in parts[-1:] if ds == "recipes" else parts:
                         try:
                             async for p in x.pull(ds, m1, m2):
-                                done += await asyncio.to_thread(self._save, c, p, m1)
+                                done += await in_thread(self._save, c, p, m1)
                         except ConnectorError as e:
                             problems.append(f"{cls.datasets[ds]}: {e}")
                             emit("sync.problem", f"{c.name}: {cls.datasets[ds]} — {e}", business_id=c.business_id, level="warning")

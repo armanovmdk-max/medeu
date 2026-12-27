@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import threading
+import time
 
 import pytest
 from sqlalchemy import func, select
@@ -165,7 +167,8 @@ async def test_restart_continues_the_audit(system, demo_biz):
     s = system()
     aid = s.orch.create(demo_biz, "me")
     await s.queue.start()
-    await asyncio.sleep(0.3)
+    while tasks(aid)["cash"].status in ("pending", "queued"):
+        await asyncio.sleep(0.01)
     await s.queue.stop()  # the server goes down in the middle
     assert status(aid) == "running"
     s2 = system()
@@ -226,3 +229,63 @@ async def test_empty_business_is_refused(system, biz):
     with pytest.raises(AuditError, match="документ"):
         system().orch.create(biz, "me")
     assert xlsx([1])
+
+
+@pytest.fixture
+def slow_first_save(monkeypatch):
+    """The first save of the cash auditor lasts long enough to be overtaken by a new attempt."""
+    real, entered, calls = cards.save, threading.Event(), []
+
+    def save(audit_id, task_key, *a, **kw):
+        if task_key == "cash":
+            calls.append(1)
+            if len(calls) == 1:
+                entered.set()
+                time.sleep(1.2)
+        return real(audit_id, task_key, *a, **kw)
+    monkeypatch.setattr(cards, "save", save)
+    return entered
+
+
+def cash_rules(aid):
+    return sorted(f["rule"] for f in cards.load(aid, "cash") if f["origin"] == "engine")
+
+
+async def test_restart_never_doubles_the_cards(system, demo_biz, slow_first_save):
+    s = system()
+    aid = s.orch.create(demo_biz, "me")
+    await s.queue.start()
+    assert await asyncio.to_thread(slow_first_save.wait, 20)
+    await s.queue.stop()  # a thread cannot be interrupted: it is still saving
+    s2 = system()
+    s2.orch.recover()
+    await settle(s2)
+    await asyncio.sleep(1.3)
+    got = cash_rules(aid)
+    assert status(aid) == "done" and got.count("CSH-01") == 1, got
+
+
+async def test_stop_and_repeat_never_doubles_the_cards(system, demo_biz, slow_first_save):
+    s = system()
+    aid = s.orch.create(demo_biz, "me")
+    await s.queue.start()
+    assert await asyncio.to_thread(slow_first_save.wait, 20)
+    tid = tasks(aid)["cash"].id
+    s.orch.stop_task(tid)
+    s.orch.retry(aid, tid)
+    await s.queue.idle(60)
+    await asyncio.sleep(1.3)
+    await settle(s)
+    got = cash_rules(aid)
+    assert status(aid) == "done" and got.count("CSH-01") == 1, got
+
+
+async def test_stopped_task_leaves_no_cards(system, demo_biz, slow_first_save):
+    s = system()
+    aid = s.orch.create(demo_biz, "me")
+    await s.queue.start()
+    assert await asyncio.to_thread(slow_first_save.wait, 20)
+    s.orch.stop_task(tasks(aid)["cash"].id)
+    await settle(s)
+    await asyncio.sleep(1.3)
+    assert cash_rules(aid) == []

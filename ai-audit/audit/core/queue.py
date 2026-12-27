@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from sqlalchemy import func, select, update
 
@@ -18,6 +18,7 @@ from audit.db.session import session_scope
 
 log = get_logger("queue")
 MAX_ATTEMPTS = 4
+T = TypeVar("T")
 
 
 class TemporaryError(RuntimeError):
@@ -32,6 +33,25 @@ def backoff(attempt: int, retry_after: float | None = None) -> float:
     return max(retry_after or 0, min(120, 2 ** attempt * 2))
 
 
+async def in_thread(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+    """Like `asyncio.to_thread`, but a cancelled job ends only together with its thread.
+
+    A thread cannot be interrupted. With plain `to_thread` a stopped job would look
+    finished while its thread still writes to the database next to a new attempt."""
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kw))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            try:
+                await asyncio.wait({work})
+            except asyncio.CancelledError:
+                continue
+        if not work.cancelled():
+            work.exception()  # the job is cancelled anyway
+        raise
+
+
 Handler = Callable[[int, dict[str, Any]], Awaitable[None]]
 
 
@@ -42,6 +62,7 @@ class JobQueue:
         self.on_failure: Callable[[str, int, str], None] = lambda kind, ref, err: None
         self._tasks: list[asyncio.Task] = []
         self._running: dict[int, asyncio.Task] = {}
+        self._busy: set[tuple[str, int]] = set()  # one job at a time for one document, task or connection
         self._wake = asyncio.Event()
         self._claim = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -100,9 +121,11 @@ class JobQueue:
 
     def _next(self) -> tuple[int, str, int, dict, int] | None:
         with session_scope() as db:
-            j = db.scalar(select(Job).where(Job.status == "queued", Job.not_before <= utcnow()).order_by(Job.id))
+            due = db.scalars(select(Job).where(Job.status == "queued", Job.not_before <= utcnow()).order_by(Job.id).limit(len(self._busy) + 1))
+            j = next((x for x in due if (x.kind, x.ref) not in self._busy), None)
             if not j:
                 return None
+            self._busy.add((j.kind, j.ref))
             j.status = "running"
             j.attempts += 1
             return j.id, j.kind, j.ref, dict(j.payload or {}), j.attempts
@@ -136,6 +159,7 @@ class JobQueue:
                 if task.cancelled():
                     continue  # this job was cancelled, the worker lives on
                 task.cancel()
+                await asyncio.wait({task})  # its thread, if any, has written everything
                 self._finish(job_id, status="queued")
                 raise
             except TemporaryError as e:
@@ -152,6 +176,8 @@ class JobQueue:
                 self._fail(job_id, kind, ref, f"{type(e).__name__}: {e}")
             finally:
                 self._running.pop(job_id, None)
+                self._busy.discard((kind, ref))
+                self._wake.set()  # a repeated job may be waiting for this one
 
     async def _unknown(self, kind: str) -> None:
         raise RuntimeError(f"no handler for job kind {kind}")

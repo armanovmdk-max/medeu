@@ -6,7 +6,6 @@ After a restart the audit continues from the last finished task.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import threading
 from datetime import date
@@ -15,12 +14,13 @@ from typing import Any
 from sqlalchemy import delete, select
 
 from audit.agents import cards
+from audit.agents.cards import Interrupted
 from audit.agents.registry import AGENTS, PHASES, PLAN
-from audit.agents.work import Interrupted, Task, Work, _plain
+from audit.agents.work import Task, Work, _plain
 from audit.ai.client import ClaudeClient
 from audit.core.events import emit
 from audit.core.logging import get_logger
-from audit.core.queue import MAX_ATTEMPTS, JobQueue, TemporaryError
+from audit.core.queue import MAX_ATTEMPTS, JobQueue, TemporaryError, in_thread
 from audit.db.models import AgentTask, Audit, Business, Document, Finding, Recommendation, utcnow
 from audit.db.session import session_scope
 from audit.engine.ledger import Ledger, Scope, load
@@ -240,23 +240,23 @@ class Orchestrator:
 
     # ---------- execution ----------
     async def _run(self, task_id: int, _payload: dict) -> None:
-        t = await asyncio.to_thread(self._begin, task_id)
+        t = await in_thread(self._begin, task_id)
         if t is None:
             return
         try:
             await self.work.run(t)
         except Interrupted:
-            await asyncio.to_thread(self._interrupted, t)
+            await in_thread(self._interrupted, t)
             return
         except TemporaryError as e:
             if t.attempt < MAX_ATTEMPTS:
-                await asyncio.to_thread(self._waiting, t, str(e))
+                await in_thread(self._waiting, t, str(e))
             raise
-        await asyncio.to_thread(self._end, t)
-        await asyncio.to_thread(self.advance, t.audit_id)
+        await in_thread(self._end, t)
+        await in_thread(self.advance, t.audit_id)
 
     def _begin(self, task_id: int) -> Task | None:
-        with session_scope() as db:
+        with self._guard, session_scope() as db:  # a stop at the same moment must not be overwritten
             row = db.get(AgentTask, task_id)
             if not row or row.status not in ("queued", "running"):
                 return None
@@ -296,7 +296,7 @@ class Orchestrator:
         emit("agent.step", text, business_id=biz, audit_id=audit_id, agent=agent, store=False, task_id=task_id, records=done)
 
     def _interrupted(self, t: Task) -> None:
-        with session_scope() as db:
+        with self._guard, session_scope() as db:
             row, a = db.get(AgentTask, t.id), db.get(Audit, t.audit_id)
             if row and row.status == "running":
                 row.status, row.step = ("paused" if a.status == "paused" else "pending" if a.status == "running" else "stopped"), ""
@@ -339,7 +339,7 @@ class Orchestrator:
     def failed(self, kind: str, ref: int, err: str) -> None:
         if kind != JOB:
             return
-        with session_scope() as db:
+        with self._guard, session_scope() as db:
             row = db.get(AgentTask, ref)
             if not row or row.status != "running":
                 return

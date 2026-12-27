@@ -8,10 +8,10 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from audit.agents.registry import AGENTS
-from audit.db.models import Document, Finding, Page, Record
+from audit.db.models import AgentTask, Document, Finding, Page, Record
 from audit.db.session import session_scope
 from audit.engine.detectors import Draft
 from audit.engine.ledger import Ledger
@@ -21,6 +21,10 @@ CATEGORIES = {"confirmed_loss": "Подтверждённая потеря", "de
 RISKS = {"high": "Высокий", "mid": "Средний", "low": "Низкий"}
 QC = {"pending": "Ожидает контроля", "passed": "Контроль пройден", "failed": "Не подтвердилось", "needs_human": "Решает человек"}
 _ACCUSE = re.compile(r"укра[лд]|воров|вору|хищен|краж|мошенни|присво(ил|ен)|похи(ти|щ)", re.I)
+
+
+class Interrupted(Exception):
+    """The audit was paused or stopped."""
 
 
 def accuses(*texts: str) -> bool:
@@ -35,6 +39,9 @@ def save(audit_id: int, task_key: str, agent: str, drafts: list[Draft], led: Led
     """A decision that a person made on the same card earlier is kept when the check is repeated."""
     out = []
     with session_scope() as db:
+        # an UPDATE takes the write lock first: a stop cannot slip in between the check and the cards
+        if not db.execute(update(AgentTask).where(AgentTask.audit_id == audit_id, AgentTask.key == task_key, AgentTask.status == "running").values(key=task_key)).rowcount:
+            raise Interrupted
         n = max((int(x.rsplit("-", 1)[1]) for x in db.scalars(select(Finding.number).where(Finding.audit_id == audit_id, Finding.agent == agent))), default=0)
         for d in drafts:
             n += 1

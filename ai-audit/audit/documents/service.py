@@ -6,7 +6,6 @@ screen only displays these events.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from datetime import date
 from typing import Any, BinaryIO, Literal
@@ -18,7 +17,7 @@ from audit.ai.anonymizer import Anonymizer
 from audit.ai.client import ClaudeClient, ClaudeError, ClaudeUnavailable, Context, image_block
 from audit.core.events import emit
 from audit.core.logging import get_logger
-from audit.core.queue import JobQueue
+from audit.core.queue import JobQueue, in_thread
 from audit.db.models import Document, Journal, Page, Record, RecordChange, utcnow
 from audit.db.session import session_scope
 from audit.documents import images, ocr, paper, parsers, storage, tabular
@@ -214,11 +213,11 @@ class DocumentService:
             problems = await self._docx(info)
         elif fmt in ("xlsx", "xls", "csv"):
             reader = {"xlsx": parsers.read_xlsx, "xls": parsers.read_xls, "csv": parsers.read_csv}[fmt]
-            sheets = await asyncio.to_thread(reader, info["path"])
+            sheets = await in_thread(reader, info["path"])
             problems = await self._tables(info, sheets, exact=True)
         else:  # answers of 1C and iiko are imported by connectors
             problems = []
-        await asyncio.to_thread(self._conclude, info, problems)
+        await in_thread(self._conclude, info, problems)
 
     # ---------- photos and scans ----------
     def _page(self, doc_id: int, number: int, label: str = "", image: str | None = None, text: str = "") -> int:
@@ -239,9 +238,9 @@ class DocumentService:
     async def _photo(self, info: dict) -> list[str]:
         name = f"{info['id']}-1-r{info['rotation'] % 360}.jpg"
         path = storage.derived_path(name)
-        im = await asyncio.to_thread(images.normalise, info["path"], path, info["rotation"])
-        pid = await asyncio.to_thread(self._page, info["id"], 1, "", name)
-        problems = await asyncio.to_thread(self._similar_photo, info, im["dhash"])
+        im = await in_thread(images.normalise, info["path"], path, info["rotation"])
+        pid = await in_thread(self._page, info["id"], 1, "", name)
+        problems = await in_thread(self._similar_photo, info, im["dhash"])
         problems += await self._recognise_image(info, pid, path, im["width"] > im["height"])
         return problems
 
@@ -256,44 +255,44 @@ class DocumentService:
         return [f"Фото очень похоже на уже загруженное: «{n}». Проверьте, не одна ли это страница." for n in names]
 
     async def _recognise_image(self, info: dict, page_id: int, path: Any, landscape: bool) -> list[str]:
-        why = await asyncio.to_thread(self.claude.problem, info["biz"], True)
+        why = await in_thread(self.claude.problem, info["biz"], True)
         if why:
-            await asyncio.to_thread(self._page_status, page_id, "waiting_ai")
+            await in_thread(self._page_status, page_id, "waiting_ai")
             _stage(info["id"], info["biz"], "ocr", f"«{info['name']}»: распознавание отложено. {why}", level="warning")
             return [why]
         _stage(info["id"], info["biz"], "ocr", f"Начато распознавание «{info['name']}»")
-        parts = await asyncio.to_thread(images.crops, path)
+        parts = await in_thread(images.crops, path)
         content = [image_block(p) for p in parts]
         content.append({"type": "text", "text": ocr.user_text(info["kind"], info["year"], info["hint"], len(parts), landscape)})
         return await self._recognise(info, page_id, content, images_sent=True)
 
     async def _recognise_text(self, info: dict, page_id: int, text: str) -> list[str]:
-        why = await asyncio.to_thread(self.claude.problem, info["biz"], False)
+        why = await in_thread(self.claude.problem, info["biz"], False)
         if why:
-            await asyncio.to_thread(self._page_status, page_id, "waiting_ai")
+            await in_thread(self._page_status, page_id, "waiting_ai")
             return [f"Текст без таблиц требует разбора Claude. {why}"]
         _stage(info["id"], info["biz"], "ocr", f"Начат разбор текста «{info['name']}»")
         content = ocr.user_text(info["kind"], info["year"], info["hint"], 0, False) + "\n\nТекст документа:\n" + text
         return await self._recognise(info, page_id, content, images_sent=False)
 
     async def _recognise(self, info: dict, page_id: int, content: Any, images_sent: bool) -> list[str]:
-        anon = await asyncio.to_thread(Anonymizer.for_business, info["biz"], not images_sent)
+        anon = await in_thread(Anonymizer.for_business, info["biz"], not images_sent)
         if not images_sent:
             content = anon.text(content)
         ctx = Context("ocr", business_id=info["biz"], document_id=info["id"], agent="ocr", images=images_sent)
         try:
             page, usage = await self.claude.ask(ctx, ocr.SYSTEM, content, ocr.OcrPage)
         except ClaudeUnavailable as e:
-            await asyncio.to_thread(self._page_status, page_id, "waiting_ai")
+            await in_thread(self._page_status, page_id, "waiting_ai")
             return [str(e)]
         except ClaudeError as e:
-            await asyncio.to_thread(self._page_status, page_id, "error")
+            await in_thread(self._page_status, page_id, "error")
             return [str(e)]
         page = ocr.OcrPage.model_validate(anon.show(page.model_dump()))
         recs = ocr.to_records(page, year_hint=info["year"], source=info["source"])
         _stage(info["id"], info["biz"], "extract", f"Распознаны записи: {len(recs)} — «{info['name']}»", records=len(recs),
                cost_usd=float(usage.cost))
-        new, kept = await asyncio.to_thread(replace_records, info["id"], page_id, recs, keep_confirmed=True)
+        new, kept = await in_thread(replace_records, info["id"], page_id, recs, keep_confirmed=True)
         doubtful = sum(1 for r in recs if r["status"] == "review")
         with session_scope() as db:
             p = db.get(Page, page_id)
@@ -313,15 +312,15 @@ class DocumentService:
     # ---------- tables ----------
     async def _pdf(self, info: dict) -> list[str]:
         _stage(info["id"], info["biz"], "ocr", f"Чтение PDF «{info['name']}»")
-        pages = await asyncio.to_thread(parsers.read_pdf, info["path"])
+        pages = await in_thread(parsers.read_pdf, info["path"])
         problems: list[str] = []
         sheets: list[tabular.Sheet] = []
         for p in pages:
             name = f"{info['id']}-{p['number']}-r0.jpg"
             path = storage.derived_path(name)
             if not path.exists():
-                await asyncio.to_thread(parsers.render_pdf_page, info["path"], p["number"], path)
-            pid = await asyncio.to_thread(self._page, info["id"], p["number"], "", name, p["text"])
+                await in_thread(parsers.render_pdf_page, info["path"], p["number"], path)
+            pid = await in_thread(self._page, info["id"], p["number"], "", name, p["text"])
             if p["tables"]:
                 sheets += [tabular.Sheet(f"стр. {p['number']}", t, p["number"]) for t in p["tables"] if t]
             elif p["text"]:
@@ -333,15 +332,15 @@ class DocumentService:
         return problems
 
     async def _docx(self, info: dict) -> list[str]:
-        sheets, text = await asyncio.to_thread(parsers.read_docx, info["path"])
+        sheets, text = await in_thread(parsers.read_docx, info["path"])
         if sheets:
             for s in sheets:
                 s.rows = [r for r in s.rows if any(c for c in r)]
-            await asyncio.to_thread(self._page, info["id"], 1, "Текст", None, text)
+            await in_thread(self._page, info["id"], 1, "Текст", None, text)
             return await self._tables(info, sheets, exact=False, title=text[:300])
         if not text:
             return ["В документе нет текста и таблиц"]
-        pid = await asyncio.to_thread(self._page, info["id"], 1, "Текст", None, text)
+        pid = await in_thread(self._page, info["id"], 1, "Текст", None, text)
         return await self._recognise_text(info, pid, text)
 
     async def _tables(self, info: dict, sheets: list[tabular.Sheet], *, exact: bool, title: str = "") -> list[str]:
@@ -351,8 +350,8 @@ class DocumentService:
         saved = {s["name"]: s for s in info["meta"].get("sheets", []) if s.get("manual")}
         problems, metas, total, types = [], [], 0, []
         # a changed mapping invalidates every row that nobody touched
-        await asyncio.to_thread(replace_records, info["id"], None, [], keep_confirmed=False)
-        protected = await asyncio.to_thread(self._keys, info["id"])
+        await in_thread(replace_records, info["id"], None, [], keep_confirmed=False)
+        protected = await in_thread(self._keys, info["id"])
         offset: dict[int, int] = {}  # several tables on one PDF page share its numbering
         for n, sh in enumerate(sheets, 1):
             if sh.name in saved:
@@ -360,13 +359,13 @@ class DocumentService:
                 manual = True
             else:
                 manual = False
-                m = await asyncio.to_thread(tabular.detect, sh, f"{info['name']} {title}", info["doc_type"])
+                m = await in_thread(tabular.detect, sh, f"{info['name']} {title}", info["doc_type"])
                 if m.header_row < 0 or m.dataset == "unknown":
                     guess = await self._ask_mapping(info, sh)
                     m = guess or m
-            res = await asyncio.to_thread(tabular.import_sheet, sh, m, year_hint=info["year"], default_branch=info["branch"],
+            res = await in_thread(tabular.import_sheet, sh, m, year_hint=info["year"], default_branch=info["branch"],
                                           exact=exact)
-            pid = await asyncio.to_thread(self._page, info["id"], sh.page if not exact else n, sh.name)
+            pid = await in_thread(self._page, info["id"], sh.page if not exact else n, sh.name)
             for r in res.records:
                 r["page_id"] = pid
                 r["row"] += offset.get(pid, 0)
@@ -378,7 +377,7 @@ class DocumentService:
             metas.append({"name": sh.name, "page_id": pid, "rows": len(sh.rows), "imported": len(res.records), "manual": manual,
                           "preview": [[tabular._s(c)[:60] for c in r[:20]] for r in sh.rows[:12]], **m.as_dict()})
             fresh = [r for r in res.records if (pid, r["row"], r["kind"]) not in protected]
-            await asyncio.to_thread(self._store_sheet, info["id"], fresh)
+            await in_thread(self._store_sheet, info["id"], fresh)
         with session_scope() as db:
             d = db.get(Document, info["id"])
             d.meta = {**(d.meta or {}), "sheets": metas}
@@ -407,9 +406,9 @@ class DocumentService:
             db.add_all([Record(**{**r, "business_id": d.business_id, "document_id": doc_id, "source": d.source}) for r in recs])
 
     async def _ask_mapping(self, info: dict, sh: tabular.Sheet) -> tabular.Mapping | None:
-        if await asyncio.to_thread(self.claude.problem, info["biz"], False):
+        if await in_thread(self.claude.problem, info["biz"], False):
             return None
-        anon = await asyncio.to_thread(Anonymizer.for_business, info["biz"])
+        anon = await in_thread(Anonymizer.for_business, info["biz"])
         rows = [[anon.text(tabular._s(c)[:60]) for c in r[:30]] for r in sh.rows[:15]]
         text = "\n".join(f"{i}: {r}" for i, r in enumerate(rows))
         ctx = Context("table_mapping", business_id=info["biz"], document_id=info["id"], agent="ocr")
