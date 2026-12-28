@@ -82,6 +82,8 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await field('Сумма').fill('1234'); await btn('Подтвердить', dlg()).click(); await toast('Сохранено');
   await p.locator('.recs tbody tr', { hasText: '1 234' }).first().click(); await dlg().getByText('История изменений: 1').waitFor(); step('правка сохранена с историей'); await p.keyboard.press('Escape');
   await btn('Проверить оригинал').click(); await p.locator('.toast.good').last().waitFor(); step('оригинал не изменён');
+  await go('documents'); await p.locator('.drop input[multiple]').setInputFiles([path.join(dir, 'касса.csv')]); await p.locator('tr', { hasText: 'касса.csv' }).getByText('Завершено').waitFor();
+  await go('dashboard'); await p.locator('.tile', { hasText: 'Денежный поток' }).getByText('неполные данные').waitFor(); step('показатели открываются и при неполных данных');
 
   // paper journal
   await go('paper'); await btn('Создать журнал').click(); await field('Название').fill('Касса от руки'); await btn('Создать', dlg()).click(); await p.waitForSelector('.view.paper .drop');
