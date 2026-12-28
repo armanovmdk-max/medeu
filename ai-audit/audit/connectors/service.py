@@ -23,6 +23,7 @@ from audit.documents.service import DocumentService, Duplicate, register_saved
 from audit.engine import taxonomy as tx
 
 SYSTEMS: dict[str, type[Connector]] = {"iiko": Iiko, "1c": OneC}
+DOC_TYPE = {"inventory": "stock"}  # sections that are called differently among the documents
 
 
 def months(start: date, end: date) -> list[tuple[date, date]]:
@@ -77,7 +78,7 @@ class ConnectorService:
         start, end = date.fromisoformat(payload["from"]), date.fromisoformat(payload["to"])
         cls = SYSTEMS[c.system]
         chosen = [d for d in payload.get("datasets") or cls.datasets if d in cls.datasets]
-        done, problems = 0, []
+        done, answers, problems = 0, 0, []
         self._mark(connection_id, "sync", "Идёт загрузка")
         emit("sync.started", f"{c.name}: загрузка за {start:%d.%m.%Y} — {end:%d.%m.%Y}. Только чтение", business_id=c.business_id)
         try:
@@ -88,6 +89,7 @@ class ConnectorService:
                         try:
                             async for p in x.pull(ds, m1, m2):
                                 done += await in_thread(self._save, c, p, m1)
+                                answers += 1
                             empty = ""
                         except NoData as e:
                             empty = str(e)
@@ -103,7 +105,7 @@ class ConnectorService:
             emit("sync.error", f"{c.name}: {e}", business_id=c.business_id, level="error")
             return
         text = f"Загружено записей: {done}" + (". Не загружено: " + "; ".join(problems) if problems else "")
-        self._mark(connection_id, "ok" if done or not problems else "error", text, checked=True, synced=True)
+        self._mark(connection_id, "ok" if answers or not problems else "error", text, checked=True, synced=True)
         emit("sync.finished", f"{c.name}: {text}", business_id=c.business_id, level="warning" if problems else "success")
 
     def failed(self, kind: str, ref: int, err: str) -> None:
@@ -121,7 +123,7 @@ class ConnectorService:
         meta = {"sync_key": key, **({"snapshot": c.base_url, "at": p.at.isoformat()} if p.at else {})}
         saved = storage.save_bytes(p.raw, p.ext)
         try:
-            doc = register_saved(c.business_id, saved, f"{p.name}.{p.ext}", user=c.name, source=c.system, doc_type=p.dataset, connection_id=c.id, meta=meta)
+            doc = register_saved(c.business_id, saved, f"{p.name}.{p.ext}", user=c.name, source=c.system, doc_type=DOC_TYPE.get(p.dataset, p.dataset), connection_id=c.id, meta=meta)
             fresh = True
         except Duplicate as e:
             doc, fresh = e.document_id, False

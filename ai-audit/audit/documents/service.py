@@ -34,7 +34,7 @@ STAGES = {
 AGENT_FOR = {
     "sales": "sales", "refunds": "cash", "voids": "cash", "discounts": "cash", "cash": "cash", "purchases": "purchase",
     "purchase_note": "purchase", "receipts": "stock", "writeoffs": "stock", "transfers": "stock", "stock": "stock",
-    "expenses": "finance", "payroll": "hr", "shifts": "hr", "bank": "accounting", "debts": "accounting", "osv": "accounting", "recipes": "foodcost",
+    "expenses": "finance", "payroll": "hr", "shifts": "hr", "bank": "accounting", "debts": "accounting", "osv": "accounting", "actions": "hr", "recipes": "foodcost",
 }
 
 
@@ -157,7 +157,7 @@ class SheetGuess(BaseModel):
         field: Literal[tuple(tabular.FIELD_LABELS)]  # type: ignore[valid-type]
     header_row: int = Field(description="номер строки с названиями столбцов, начиная с 0; -1, если таблица не финансовая")
     dataset: Literal["sales", "refunds", "voids", "discounts", "purchases", "receipts", "writeoffs", "transfers", "stock",
-                     "expenses", "payroll", "shifts", "cash", "bank", "debts", "osv", "recipes", "journal", "unknown"]
+                     "expenses", "payroll", "shifts", "cash", "bank", "debts", "osv", "actions", "recipes", "journal", "unknown"]
     columns: list[Col]
 
 

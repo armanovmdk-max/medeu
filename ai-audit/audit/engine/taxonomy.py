@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import re
+
 KINDS = {
     "sale": "Продажа / выручка", "refund": "Возврат", "void": "Отмена", "discount": "Скидка",
     "purchase": "Закупка (накладная)", "receipt": "Поступление на склад", "writeoff": "Списание",
-    "transfer": "Перемещение", "stock_book": "Остаток по учёту", "stock_fact": "Остаток фактический",
+    "transfer": "Перемещение", "stock_book": "Остаток по учёту", "stock_fact": "Остаток фактический", "stock_diff": "Отклонение по инвентаризации",
     "expense": "Расход", "payroll": "Зарплата", "shift": "Смена",
     "cash_open": "Касса: остаток на начало", "cash_close": "Касса: остаток на конец", "cash_in": "Касса: приход",
     "cash_out": "Касса: расход", "cash_deposit": "Инкассация", "bank_in": "Банк: поступление",
     "bank_out": "Банк: списание", "receivable": "Дебиторская задолженность", "payable": "Кредиторская задолженность",
     "acc_debit": "Счёт учёта: оборот по дебету", "acc_credit": "Счёт учёта: оборот по кредиту", "acc_end": "Счёт учёта: сальдо на конец",
-    "recipe": "Техкарта: норма", "visits": "Количество гостей", "total": "Итог в документе", "note": "Заметка",
+    "action": "Действие в программе", "recipe": "Техкарта: норма", "visits": "Количество гостей", "total": "Итог в документе", "note": "Заметка",
 }
 # kinds that make no sense without an amount of money
 MONEY_KINDS = {"sale", "refund", "void", "discount", "purchase", "writeoff", "expense", "payroll", "cash_open",
                "cash_close", "cash_in", "cash_out", "cash_deposit", "bank_in", "bank_out", "receivable", "payable",
                "acc_debit", "acc_credit", "acc_end", "total"}
 UNDATED_KINDS = {"recipe", "note"}
+# actions in a cash program that change money after the order was made
+RISKY_ACTIONS = re.compile(r"отмен|удал|сторн|возврат|скидк|пречек|без (оплат|продаж|чек)|открыт\w* (денежн\w* )?ящик|(изменен|корректир)\w* (цен|сумм|заказ|чек)|обнул|перенос\w* (блюд|заказ|позиц)"
+                           r"|cancel|delet|remov|storno|refund|return|discount|without|changeprice", re.I)
 
 EXPENSE_CATEGORIES = {
     "rent": "Аренда", "electricity": "Электроэнергия", "water": "Вода", "gas": "Газ / отопление",
@@ -40,7 +45,7 @@ DOC_TYPES = {
     "sales": "Продажи", "refunds": "Возвраты", "voids": "Отмены", "discounts": "Скидки", "purchases": "Накладные / закупки",
     "receipts": "Поступления на склад", "writeoffs": "Списания", "transfers": "Перемещения", "stock": "Остатки / инвентаризация",
     "expenses": "Расходы", "payroll": "Зарплата", "shifts": "Смены", "cash": "Кассовый отчёт", "bank": "Банковская выписка",
-    "debts": "Задолженности", "osv": "Оборотно-сальдовая ведомость", "recipes": "Техкарты", "journal": "Журнал ручного учёта", "mixed": "Смешанный документ",
+    "debts": "Задолженности", "osv": "Оборотно-сальдовая ведомость", "actions": "Журнал действий сотрудников", "recipes": "Техкарты", "journal": "Журнал ручного учёта", "mixed": "Смешанный документ",
     "unknown": "Не определён",
 }
 JOURNAL_KINDS = {

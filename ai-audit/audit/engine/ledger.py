@@ -89,7 +89,7 @@ class Scope:
     employee: str | None = None
 
 
-_BALANCE_KINDS = {"note", "recipe", "stock_book", "stock_fact", "receivable", "payable", "acc_debit", "acc_credit", "acc_end"}
+_BALANCE_KINDS = {"note", "recipe", "action", "stock_book", "stock_fact", "stock_diff", "receivable", "payable", "acc_debit", "acc_credit", "acc_end"}
 
 
 def by_month(rows: Iterable[Any]) -> dict[str, list[Any]]:

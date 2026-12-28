@@ -59,6 +59,7 @@ COLUMN_RULES: list[tuple[str, str]] = [
     ("unit_cost", r"себестоим\w*.*(\bед\b|единиц|порц|за 1|шт)|закупочн\w* цен|цена (закуп|себест)|учетн\w* цен"),
     ("cost", r"себестоим|cost"),
     ("time", r"^время|^time|время (открыт|закрыт|операц)"),
+    ("event", r"^(событи|действи)|(тип|вид|название|наименование) (событ|действ)|^event|^action"),
     ("op", r"(тип|вид) (операц|документ|движен)|^операция|^тип$"),
     ("doc_number", r"(№|номер|\bn)\s*(док|накл|чек|счет|заказ|плат|техкарт)|^(документ|накладная|чек|заказ|receipt|invoice|номер)$|number"),
     ("date", r"^дата|^date|^день( |$)|учетный день|^период|^күні|^месяц$|^число$"),
@@ -86,7 +87,7 @@ _COMPILED = [(f, re.compile(rx)) for f, rx in COLUMN_RULES]
 _BETTER = {"amount": r"с ндс|со скидк|с учетом скид", "qty": r"отпущ|принят|фактич|продан", "counterparty": r"поставщик|получател.*отправ|контрагент"}
 _WORSE = {"amount": r"без ндс|без скид", "cost": r"без ндс", "date": r"оплат|создан|изменен", "price": r"без ндс"}
 FIELD_LABELS = {
-    "skip": "— не использовать —", "date": "Дата", "time": "Время", "doc_number": "Номер документа", "op": "Тип операции",
+    "skip": "— не использовать —", "date": "Дата", "time": "Время", "doc_number": "Номер документа", "op": "Тип операции", "event": "Событие / действие",
     "item": "Товар / наименование", "dish": "Блюдо", "ingredient": "Ингредиент", "category": "Категория / статья",
     "counterparty": "Контрагент", "employee": "Сотрудник", "branch": "Подразделение", "qty": "Количество", "unit": "Ед. изм.",
     "price": "Цена", "amount": "Сумма", "gross": "Сумма до скидки", "cost": "Себестоимость", "unit_cost": "Себестоимость единицы", "discount": "Скидка",
@@ -99,7 +100,7 @@ FIELD_LABELS = {
     "close_debit": "Сальдо на конец: дебет", "close_credit": "Сальдо на конец: кредит",
 }
 TITLE_RULES: list[tuple[str, str]] = [
-    ("osv", r"оборотно.сальдов|\bосв\b"), ("recipes", r"тех\w*\.? ?карт|рецепт|калькуляц"), ("bank", r"выписк|банковск|расчетн\w* сч"),
+    ("osv", r"оборотно.сальдов|\bосв\b"), ("actions", r"(журнал|лог|история) (действ|событ|операц)|событи"), ("recipes", r"тех\w*\.? ?карт|рецепт|калькуляц"), ("bank", r"выписк|банковск|расчетн\w* сч"),
     ("journal", r"прибыл\w* и убыт|\bопиу\b|\bp ?& ?l\b|финансов\w* (отчет|результат)|доход\w* и расход"),
     ("payroll", r"зарплат|ведомост\w* начисл|payroll|з/п"), ("shifts", r"смен|табель|явк"),
     ("refunds", r"возврат"), ("voids", r"отмен|удален\w* (блюд|позиц)|сторно"), ("discounts", r"скидк"),
@@ -113,7 +114,7 @@ _SUM = {"amount", "gross", "pay_cash", "pay_card", "pay_transfer", "period_sum"}
 _BALANCES = {"open_debit", "open_credit", "turn_debit", "turn_credit", "close_debit", "close_credit"}
 # a title is believed only when the columns allow this kind of table
 _NEEDS: dict[str, tuple[set[str], ...]] = {
-    "osv": ({"close_debit", "turn_debit"}, ), "recipes": ({"ingredient", "item", "dish"}, {"norm", "qty"}), "bank": ({"income", "outcome", "amount"},), "cash": (_CASH | {"amount"},),
+    "osv": ({"close_debit", "turn_debit"}, ), "actions": ({"event", "op"}, {"employee"}), "recipes": ({"ingredient", "item", "dish"}, {"norm", "qty"}), "bank": ({"income", "outcome", "amount"},), "cash": (_CASH | {"amount"},),
     "stock": ({"item", "dish"}, {"fact_qty", "book_qty", "balance_qty", "qty", "close_balance"}), "shifts": ({"employee"},), "payroll": ({"amount", "income", "outcome", "period_sum"},),
     "debts": ({"amount", "receivable", "payable", "balance_qty", "close_balance", "income", "outcome"},), "receipts": ({"qty", "amount"},), "transfers": ({"qty", "amount"},),
     "writeoffs": ({"qty", "amount", "outcome", "cost"},), "sales": (_SUM | {"income", "qty"},), "expenses": (_SUM | {"outcome"},), "purchases": (_SUM | {"outcome", "qty", "price"},),
@@ -313,6 +314,8 @@ def detect_dataset(f: set[str], titles: Iterable[str], sums: Iterable[str] = ())
     if len(f & _BALANCES) >= 2:
         return "osv"
     # columns that exist in one kind of document only
+    if {"event", "employee"} <= f:
+        return "actions"
     if f & {"item", "dish"} and f & {"open_balance", "close_balance"}:
         return "stock"
     if {"open_balance", "close_balance"} <= f or ("deposit" in f and "close_balance" in f):
@@ -500,7 +503,7 @@ class _Import:
         levels = self.sh.levels[self.m.header_row + 1:] if self.sh.levels else None
         lead, names = self._group_names() if levels else (0, [])
         used = [i for i, f in self.m.columns.items() if f != "skip"]
-        read = {"cash": self._flows, "journal": self._flows, "bank": self._flows, "stock": self._stock, "debts": self._debts, "recipes": self._recipe}.get(ds, self._plain)
+        read = {"cash": self._flows, "journal": self._flows, "bank": self._flows, "stock": self._stock, "debts": self._debts, "recipes": self._recipe, "actions": self._action}.get(ds, self._plain)
         for n, row in enumerate(self.body, start=self.m.header_row + 2):
             if len(self.out.records) >= MAX_ROWS:
                 self.out.problems.append(f"Лист «{self.sh.name}»: загружены первые {MAX_ROWS} строк.")
@@ -732,6 +735,14 @@ class _Import:
             return
         self.add("recipe", self.num("amount"), self.cell("amount"), parent_item=dish[:300], item=ing[:300], qty=q,
                  flags=[] if q is not None else ["bad_number"], date=None)
+
+    def _action(self) -> None:
+        """A log of actions: what was done, by whom and when."""
+        what = self.raw("event") or self.raw("op")
+        if not what:
+            self.out.skipped += 1
+            return
+        self.add("action", self.num("amount"), self.cell("amount"), item=what[:300], text=" · ".join(x for x in (self.raw("text"), self.raw("item") or self.raw("dish")) if x)[:500])
 
     def _plain(self) -> None:
         ds, base, flags = self.m.dataset, self.base, self.base["flags"]

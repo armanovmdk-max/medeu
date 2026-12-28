@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -287,8 +287,9 @@ class Detectors:
                              "остаток по учёту < 0", None, neg[0].date, [], ids(neg), "mid", 0.9, ["приход внесён позже расхода"],
                              ["Проверить непроведённые накладные"]))
         if not fact:
-            self.skip("Склад: нет инвентаризаций, складские расхождения проверить нельзя.")
-            return out
+            if not self.led.of("stock_diff"):
+                self.skip("Склад: нет инвентаризаций, складские расхождения проверить нельзя.")
+            return out + self._differences([])
         prices = self.avg_price()
         groups: dict[tuple, list[tuple[Row, Row, Decimal, Decimal, Decimal, Decimal]]] = defaultdict(list)
         for f, b in self._counted(book, fact):
@@ -315,6 +316,21 @@ class Detectors:
                     ["Пересчитать позиции с наибольшей недостачей", "Проверить непроведённые документы на дату инвентаризации"],
                     [{"товар": b.item, "учёт": float(b.qty * kb), "факт": float(f.qty * kf), "разница": float(q), "цена": float(p), "сумма": float(q * p)}
                      for b, f, q, p, kb, kf in lack[:50]]))
+        return out + self._differences(groups)
+
+    def _differences(self, known: Iterable[tuple]) -> list[Draft]:
+        """An accounting program sends only the differences of an inventory, without both balances."""
+        seen, out = {k[1] for k in known if k[1]}, []
+        rows = [r for r in self.led.of("stock_diff") if r.date and not any(abs((r.date - d).days) <= 1 for d in seen)]
+        for (_, d), rs in by(rows, lambda r: (r.document_id, r.date)).items():
+            lack = sorted((r for r in rs if r.amount is not None and r.amount < 0), key=lambda r: r.amount)
+            if not lack:
+                continue
+            amt, extra = -total(lack), total([r for r in rs if r.amount is not None and r.amount > 0]) or D0
+            out.append(Draft("STK-01", "confirmed_loss", f"Недостача по инвентаризации {d:%d.%m.%Y}", f"Не хватает товара: {plural(len(lack), 'позиция', 'позиции', 'позиций')}. Больше всего: "
+                             + ", ".join(f"{r.item} — {m(-(r.qty or D0))} {r.unit or ''} на {m(-r.amount)}".replace("  ", " ") for r in lack[:4]) + ".", f"Σ недостач = {m(amt)}", amt, d,
+                             [term("недостача", lack, -1)], ids(lack), "high", 0.85, ["ошибка пересчёта", "не проведены списания или перемещения", f"пересорт: излишки других позиций на {m(extra)}"],
+                             ["Пересчитать позиции с наибольшей недостачей", "Проверить непроведённые документы на дату инвентаризации"]))
         return out
 
     def _counted(self, book: list[Row], fact: list[Row]) -> list[tuple[Row, Row]]:
@@ -674,10 +690,11 @@ class Detectors:
 
     # --------------------------------------------------------------------- hr
     def hr(self) -> list[Draft]:
-        pay, shifts, out = self.led.primary("payroll"), self.led.of("shift"), []
+        pay, shifts, out = self.led.primary("payroll"), self.led.of("shift"), self._actions()
         self.use("Проверка выплат", pay, shifts)
         if not pay:
-            return self.skip("Персонал: данных о зарплате нет.")
+            self.skip("Персонал: данных о зарплате нет.")
+            return out
         for rs in by([p for p in pay if p.employee], lambda r: (norm_name(r.employee), r.date, r.amount)).values():
             if len(rs) > 1:
                 out.append(Draft("HRA-01", "suspicious", f"Повторная выплата {rs[0].date:%d.%m.%Y}: {rs[0].employee}",
@@ -709,6 +726,40 @@ class Detectors:
                              f"{m(p)} − {m(rev)} × {self.t('payroll_share_pct')}% = {m(p - rev * k)}", p - rev * k, None,
                              [term("зарплата", pay), term("выручка × порог", sales, -1, "amount", k), term("возвраты × порог", refs, 1, "amount", k)], ids(pay), "mid", 0.8,
                              ["сезонный спад выручки", "зарплата за прошлые периоды"], ["Сопоставить график смен с загрузкой по дням"]))
+        return out
+
+    def _actions(self) -> list[Draft]:
+        """Logs of actions: who cancels, returns and deletes much more often than the others, and who acts on a day off."""
+        log = [r for r in self.led.of("action") if r.employee and r.item and r.date]
+        if not log:
+            return self.skip("Персонал: журнала действий сотрудников нет, отмены и правки по сотрудникам не проверены.")
+        self.use("Журнал действий", log)
+        out = []
+        for what, rs in by([r for r in log if tx.RISKY_ACTIONS.search(r.item)], lambda r: norm_name(r.item)).items():
+            people = sorted(by(rs, lambda r: norm_name(r.employee)).values(), key=len, reverse=True)
+            top, rest = people[0], people[1:]
+            if len(rs) < 10 or len(people) < 3:
+                continue
+            usual = Decimal(len(rs) - len(top)) / len(rest)
+            if len(top) < self.t("employee_ratio") * usual or len(top) < 6:
+                continue
+            days = {r.date for r in top}
+            amt = total(top)
+            out.append(Draft("HRA-05", "suspicious", f"«{top[0].item}» чаще других: {top[0].employee}", f"{plural(len(top), 'раз', 'раза', 'раз')} за {plural(len(days), 'день', 'дня', 'дней')}, у остальных в среднем {m(usual.quantize(Decimal('0.1')))} на человека.",
+                             f"{len(top)} ÷ {m(usual.quantize(Decimal('0.1')))} = {len(top) / float(usual or 1):.1f} раза" + (f"; Σ сумм = {m(amt)}" if amt else ""), abs(amt) if amt else None, min(days),
+                             [term("суммы действий", [r for r in top if r.amount is not None], 1 if amt > 0 else -1)] if amt else [], ids(top), "high", 0.6,
+                             ["у сотрудника больше смен или обязанности администратора", "под этой учётной записью работают несколько человек"],
+                             ["Сравнить число действий с числом смен", "Проверить причины отмен по чекам", "Уточнить, кто знает пароль этой учётной записи"], extra={"employee": top[0].employee, "signal": what}))
+        shifts = [s for s in self.led.of("shift") if s.employee and s.date]
+        came, open_days = {(norm_name(s.employee), s.date) for s in shifts}, {s.date for s in shifts}
+        known = {n for n, _ in came}
+        off = [r for r in log if norm_name(r.employee) in known and r.date in open_days and not {(norm_name(r.employee), r.date), (norm_name(r.employee), r.date - timedelta(days=1))} & came]
+        for rs in by(off, lambda r: norm_name(r.employee)).values():
+            days = sorted({r.date for r in rs})
+            out.append(Draft("HRA-06", "suspicious", f"Действия в день без смены: {rs[0].employee}", f"{plural(len(rs), 'действие', 'действия', 'действий')} под этой учётной записью за {plural(len(days), 'день', 'дня', 'дней')}, когда в табеле смены нет: "
+                             + ", ".join(f"{d:%d.%m}" for d in days[:6]) + ("…" if len(days) > 6 else "") + ".", "день действия есть в табеле у других, но не у этого сотрудника", None, days[0], [], ids(rs), "high", 0.6,
+                             ["смену не внесли в табель", "вход выполнил другой человек под этой учётной записью"], ["Проверить табель и камеру за эти дни", "Сменить пароль учётной записи"],
+                             extra={"employee": rs[0].employee, "signal": "действия без смены"}))
         return out
 
     # ------------------------------------------------------------------ sales

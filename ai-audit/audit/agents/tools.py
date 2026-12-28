@@ -20,7 +20,8 @@ from audit.engine.ledger import Ledger, Row, month_key, total, week_key
 from audit.engine.values import norm_name
 
 Kind = Literal["sale", "refund", "void", "discount", "purchase", "receipt", "writeoff", "transfer", "stock_book", "stock_fact", "expense", "payroll", "shift",
-               "cash_open", "cash_close", "cash_in", "cash_out", "cash_deposit", "bank_in", "bank_out", "receivable", "payable", "recipe", "visits", "total", "note"]
+               "cash_open", "cash_close", "cash_in", "cash_out", "cash_deposit", "bank_in", "bank_out", "receivable", "payable",
+               "stock_diff", "acc_debit", "acc_credit", "acc_end", "action", "recipe", "visits", "total", "note"]
 
 
 class QueryArgs(BaseModel):

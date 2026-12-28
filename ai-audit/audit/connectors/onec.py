@@ -26,15 +26,32 @@ _NAME = r"[A-Za-zА-Яа-яЁё0-9_]+"
 ALLOW = (r"/odata/standard\.odata/?", rf"/odata/standard\.odata/(Catalog|ChartOfAccounts|Document|DocumentJournal|InformationRegister|AccumulationRegister|AccountingRegister)_{_NAME}",
          rf"/odata/standard\.odata/(AccumulationRegister|AccountingRegister)_{_NAME}/(Balance|Turnovers|BalanceAndTurnovers)\([^)]*\)")
 PAGE = 500
-# entity, kind, sum of the header, table part with its columns
+_LINES = ["Товары", "ТМЗ", "Запасы"]
+_SERVICES = ["Услуги", "Расходы", "Прочее"]
+# Documents of the usual configurations of Russia and Kazakhstan: only the published ones are read.
+# "table": parts of the document with lines; "only_lines": a document without these lines is not read by its total;
+# "unless": the same operations are already read from that document; "returns": what a return operation of this document means;
+# "posted": False for documents that are never posted.
 DEFAULT: dict[str, list[dict[str, Any]]] = {
-    "sales": [{"entity": "Document_РеализацияТоваровУслуг", "kind": "sale", "table": "Товары"}, {"entity": "Document_ОтчетОРозничныхПродажах", "kind": "sale", "table": "Товары"}],
-    "refunds": [{"entity": "Document_ВозвратТоваровОтПокупателя", "kind": "refund"}],
-    "purchases": [{"entity": "Document_ПоступлениеТоваровУслуг", "kind": "purchase", "table": "Товары"}],
-    "writeoffs": [{"entity": "Document_СписаниеТоваров", "kind": "writeoff", "table": "Товары"}],
-    "cash": [{"entity": "Document_ПриходныйКассовыйОрдер", "kind": "cash_in"}, {"entity": "Document_РасходныйКассовыйОрдер", "kind": "cash_out"}],
-    "bank": [{"entity": "Document_ПоступлениеНаРасчетныйСчет", "kind": "bank_in"}, {"entity": "Document_СписаниеСРасчетногоСчета", "kind": "bank_out"},
-             {"entity": "Document_ПлатежноеПоручениеВходящее", "kind": "bank_in"}, {"entity": "Document_ПлатежноеПоручениеИсходящее", "kind": "bank_out"}],
+    "sales": [*({"entity": f"Document_{n}", "kind": "sale", "table": [*_LINES, "Услуги"]} for n in ("РеализацияТоваровУслуг", "РеализацияТМЗИУслуг", "ОтчетОРозничныхПродажах")),
+              {"entity": "Document_ЧекККМ", "kind": "sale", "table": _LINES, "unless": "Document_ОтчетОРозничныхПродажах"},
+              {"entity": "Document_РасходнаяНакладная", "kind": "sale", "table": _LINES, "returns": {"kind": "purchase", "sign": -1}}],
+    "refunds": [{"entity": f"Document_{n}", "kind": "refund"} for n in ("ВозвратТоваровОтПокупателя", "ВозвратТоваровОтКлиента", "ВозвратТМЗОтПокупателя")],
+    "purchases": [*({"entity": f"Document_{n}", "kind": "purchase", "table": _LINES} for n in ("ПоступлениеТоваровУслуг", "ПоступлениеТМЗИУслуг", "ПриобретениеТоваровУслуг", "ПоступлениеТоваров")),
+                  {"entity": "Document_ПриходнаяНакладная", "kind": "purchase", "table": _LINES, "returns": {"kind": "refund"}},
+                  *({"entity": f"Document_{n}", "kind": "purchase", "table": _LINES, "sign": -1} for n in ("ВозвратТоваровПоставщику", "ВозвратТМЗПоставщику"))],
+    "expenses": [*({"entity": f"Document_{n}", "kind": "expense", "table": _SERVICES, "only_lines": True} for n in ("ПоступлениеТоваровУслуг", "ПоступлениеТМЗИУслуг", "ПриобретениеТоваровУслуг", "ПриобретениеУслугПрочихАктивов", "ПриходнаяНакладная", "АвансовыйОтчет"))],
+    "payroll": [*({"entity": f"Document_{n}", "kind": "payroll", "table": ["Начисления", "ОсновныеНачисления", "НачисленияУдержания"], "only_lines": True}
+                  for n in ("НачислениеЗарплаты", "НачислениеЗарплатыРаботникамОрганизаций", "НачислениеЗарплатыРаботникам"))],
+    "writeoffs": [{"entity": f"Document_{n}", "kind": "writeoff", "table": _LINES} for n in ("СписаниеТоваров", "СписаниеТМЗ", "СписаниеЗапасов", "СписаниеНедостачТоваров")],
+    "transfers": [{"entity": f"Document_{n}", "kind": "transfer", "table": _LINES, "only_lines": True} for n in ("ПеремещениеТоваров", "ПеремещениеТМЗ", "ПеремещениеЗапасов")],
+    "inventory": [{"entity": f"Document_{n}", "kind": "stock_fact", "table": _LINES, "only_lines": True, "posted": False}
+                  for n in ("ИнвентаризацияТоваровНаСкладе", "ИнвентаризацияТМЗНаСкладе", "ИнвентаризацияЗапасов")],
+    "cash": [*({"entity": f"Document_{n}", "kind": "cash_in"} for n in ("ПриходныйКассовыйОрдер", "ПоступлениеВКассу")), *({"entity": f"Document_{n}", "kind": "cash_out"} for n in ("РасходныйКассовыйОрдер", "РасходИзКассы"))],
+    "bank": [*({"entity": f"Document_{n}", "kind": "bank_in"} for n in ("ПоступлениеНаРасчетныйСчет", "ПлатежноеПоручениеВходящее", "ПоступлениеНаСчет", "ПоступлениеБезналичныхДенежныхСредств")),
+             *({"entity": f"Document_{n}", "kind": "bank_out"} for n in ("СписаниеСРасчетногоСчета", "ПлатежноеПоручениеИсходящее", "РасходСоСчета", "СписаниеБезналичныхДенежныхСредств"))],
+    # turnovers and balances of the accounts for a month: the trial balance of the accountant
+    "osv": [{"entity": "AccountingRegister_Хозрасчетный", "chart": "ChartOfAccounts_Хозрасчетный"}, {"entity": "AccountingRegister_Типовой", "chart": "ChartOfAccounts_Типовой"}],
     # Balances: the first source that is published and not empty is used, otherwise the same goods and debts
     # would be counted twice. Registers with one "set" complement each other and are read together.
     # "accounts" are beginnings of account codes, "plus" is the meaning of a positive balance.
@@ -47,7 +64,8 @@ DEFAULT: dict[str, list[dict[str, Any]]] = {
               {"entity": "AccumulationRegister_ВзаиморасчетыСКонтрагентами", "plus": "receivable"}],
 }
 FIELDS = {"date": "Date", "number": "Number", "amount": "СуммаДокумента", "party": "Контрагент_Key", "text": "НазначениеПлатежа", "comment": "Комментарий", "item": "Номенклатура_Key", "qty": "Количество", "price": "Цена",
-          "sum": "Сумма"}
+          "sum": "Сумма", "vat": "СуммаНДС", "vat_inside": "СуммаВключаетНДС", "operation": "ВидОперации", "what": "Содержание", "accrued": "Результат", "person": "Сотрудник_Key", "worker": "ФизЛицо_Key",
+          "book_qty": "КоличествоУчет", "book_sum": "СуммаУчет", "store_from": "СкладОтправитель_Key", "store_to": "СкладПолучатель_Key"}
 BALANCES = {"stock": "остатки", "debts": "задолженность"}
 # names in registers, the first that is present is used; own names: "fields" of the source
 REGISTER = {"item": ["Номенклатура"], "store": ["Склад", "СтруктурнаяЕдиница"], "party": ["Контрагент"], "contract": ["Договор", "ДоговорКонтрагента"], "type": ["ТипРасчетов"], "org": ["Организация"],
@@ -58,8 +76,8 @@ CATALOG_OF = {"СтруктурнаяЕдиница": "Catalog_Структур�
 
 class OneC(Connector):
     system = "1c"
-    datasets = {"sales": "Реализация", "refunds": "Возвраты покупателей", "purchases": "Поступления товаров и услуг", "writeoffs": "Списания товаров", "cash": "Кассовые ордера", "bank": "Банковские документы",
-                "stock": "Остатки товаров", "debts": "Задолженность"}
+    datasets = {"sales": "Реализация", "refunds": "Возвраты покупателей", "purchases": "Поступления товаров", "expenses": "Услуги и прочие расходы", "payroll": "Начисление зарплаты", "writeoffs": "Списания товаров",
+                "transfers": "Перемещения", "inventory": "Инвентаризации", "cash": "Кассовые ордера", "bank": "Банковские документы", "stock": "Остатки товаров", "debts": "Задолженность", "osv": "Обороты по счетам"}
 
     def __init__(self, base_url: str, login: str, password: str, config: dict[str, Any], transport: Any = None) -> None:
         self.http = ReadOnlyClient(base_url.rstrip("/").split("/odata/")[0], ALLOW, auth=(login, password), transport=transport)
@@ -91,29 +109,94 @@ class OneC(Connector):
         if dataset in BALANCES:
             yield await self._balances(dataset, end)
             return
-        have = await self.known()
-        for e in self.map[dataset]:
-            if not _published(e, have):
+        if dataset == "osv":
+            yield await self._turnovers(start, end)
+            return
+        have, filled = await self.known(), set()
+        found = [e for e in self.map[dataset] if _published(e, have)]
+        if not found:
+            stems = {w.lower()[:6] for e in self.map[dataset] for w in re.findall(r"[А-ЯЁ][а-яё]{4,}", _short(e["entity"]))[:1]}
+            like = sorted(n for n in have if n.startswith("Document_") and any(w in n.lower() for w in stems))[:5]
+            raise ConnectorError("в OData нет документов: " + ", ".join(_short(e["entity"]) for e in self.map[dataset][:4]) + (f". Похожие опубликованные: {', '.join(like)}. Укажите их в настройках подключения" if like else ". Добавьте нужные в состав публикации"))
+        for e in found:
+            if e.get("unless") in filled:
                 continue
             f = {**self.fields, **e.get("fields", {})}
             rows = await self._all(e["entity"], {
-                "$filter": f"{f['date']} ge datetime'{start}T00:00:00' and {f['date']} lt datetime'{end + timedelta(days=1)}T00:00:00' and Posted eq true and DeletionMark eq false", "$orderby": f"{f['date']},Ref_Key"})
-            recs = []
-            for d in rows:
-                if d.get("DeletionMark") or d.get("Posted") is False:
-                    continue
-                note = " ".join(str(d.get(f[k]) or "") for k in ("text", "comment")).strip()
-                base = {"kind": e["kind"], "date": iso_date(d.get(f["date"])), "doc_number": str(d.get(f["number"]) or "").strip() or None,
-                        "counterparty": await self._name("Catalog_Контрагенты", d.get(f["party"])), "text": note}
-                lines = d.get(e.get("table") or "") or []
-                if lines and e["kind"] in ("sale", "purchase", "writeoff"):
-                    for i in lines:
-                        recs.append({**base, "item": await self._name("Catalog_Номенклатура", i.get(f["item"])), "qty": num(i.get(f["qty"])), "price": num(i.get(f["price"])), "amount": num(i.get(f["sum"]))})
-                else:
-                    recs.append({**base, "amount": num(d.get(f["amount"])), **({"category": tx.classify_expense(note) or "unclassified_out"} if e["kind"] == "expense" else {})})
+                "$filter": f"{f['date']} ge datetime'{start}T00:00:00' and {f['date']} lt datetime'{end + timedelta(days=1)}T00:00:00'" + (" and Posted eq true" if e.get("posted", True) else "") + " and DeletionMark eq false", "$orderby": f"{f['date']},Ref_Key"})
+            recs = [r for d in rows if not d.get("DeletionMark") and (d.get("Posted") is not False or not e.get("posted", True)) for r in await self._document(d, e, f)]
             if rows:
-                raw = json.dumps({"entity": e["entity"], "from": f"{start}", "to": f"{end}", "value": rows}, ensure_ascii=False).encode()
-                yield Pull(f"1С {e['entity'].split('_', 1)[1]} {start:%Y-%m}", dataset, raw, "json", recs)
+                filled.add(e["entity"])
+            if recs:
+                # goods and services of one document are two sections: their originals must differ
+                raw = json.dumps({"section": dataset, "entity": e["entity"], "from": f"{start}", "to": f"{end}", "value": rows}, ensure_ascii=False).encode()
+                yield Pull(f"1С {_short(e['entity'])} {start:%Y-%m}", dataset, raw, "json", recs)
+
+    async def _document(self, d: dict[str, Any], e: dict[str, Any], f: dict[str, str]) -> list[dict[str, Any]]:
+        """Records of one document: its lines, or its total when it has no lines."""
+        kind, sign = e["kind"], e.get("sign", 1)
+        if "returns" in e and "возврат" in str(d.get(f["operation"]) or "").lower():
+            kind, sign = e["returns"]["kind"], e["returns"].get("sign", 1)
+        note = " ".join(str(d.get(f[k]) or "") for k in ("text", "comment")).strip()
+        party = await self._name("Catalog_Контрагенты", d.get(f["party"]))
+        base = {"kind": kind, "date": iso_date(d.get(f["date"])), "doc_number": str(d.get(f["number"]) or "").strip() or None, "counterparty": party, "text": note}
+        tables = [e["table"]] if isinstance(e.get("table"), str) else e.get("table") or []
+        lines = [i for t in tables for i in (d.get(t) or [])]
+        if not lines:
+            others = any(isinstance(d.get(t), list) and d[t] for t in (*_LINES, *_SERVICES))
+            if e.get("only_lines") or others:  # its lines belong to another section
+                return []
+            return [{**base, "amount": _signed(num(d.get(f["amount"])), sign), **({"category": tx.classify_expense(note, party) or "unclassified_out"} if kind == "expense" else {})}]
+        out = []
+        for i in lines:
+            what = str(i.get(f["what"]) or "").strip()
+            amount = num(i.get(f["accrued"] if kind == "payroll" else f["sum"]))
+            if amount is not None and d.get(f["vat_inside"]) is False and (vat := num(i.get(f["vat"]))):
+                amount += vat  # the price in the document is without the tax
+            r = {**base, "item": await self._name("Catalog_Номенклатура", i.get(f["item"])) or what or None, "qty": _signed(num(i.get(f["qty"])), sign), "price": num(i.get(f["price"])), "amount": _signed(amount, sign)}
+            if kind == "expense":
+                r |= {"category": tx.classify_expense(r["item"], what, note, party) or "unclassified_out", "text": " · ".join(dict.fromkeys(x for x in (what, note) if x))}
+            elif kind == "payroll":
+                r |= {"category": "salary", "item": None, "qty": None, "price": None, "employee": await self._name("Catalog_Сотрудники", i.get(f["person"])) or await self._name("Catalog_ФизическиеЛица", i.get(f["worker"]))}
+                if amount is None or amount <= 0:  # deductions stand in the same table
+                    continue
+            elif kind == "transfer":
+                way = [await self._name("Catalog_Склады", d.get(f[k])) for k in ("store_from", "store_to")]
+                r["text"] = " → ".join(x or "?" for x in way) if any(way) else note
+            out.append(r)
+            if kind == "stock_fact" and (q := num(i.get(f["book_qty"]))) is not None:
+                out.append({**r, "kind": "stock_book", "qty": q, "amount": num(i.get(f["book_sum"]))})
+        return out
+
+    async def _turnovers(self, start: date, end: date) -> Pull:
+        """Turnovers and closing balances of every account for the period."""
+        have = await self.known()
+        e = next((e for e in self.map["osv"] if _published(e, have)), None)
+        if not e:
+            raise ConnectorError("в OData не опубликован регистр бухгалтерии с планом счетов: " + ", ".join(_short(e["entity"]) for e in self.map["osv"]))
+        d = _json(await self.http.get(f"{ROOT}{e['entity']}/BalanceAndTurnovers(StartPeriod=datetime'{start}T00:00:00',EndPeriod=datetime'{end}T23:59:59')", {"$format": "json"}))
+        rows = d.get("value")
+        if not isinstance(rows, list):
+            raise ConnectorError(f"неожиданный ответ регистра {_short(e['entity'])}")
+        if not rows:
+            raise NoData(f"за {start:%m.%Y} в регистре {_short(e['entity'])} нет оборотов")
+        s = (e.get("fields") or {}).get("sum", "Сумма")
+        names = {"acc_debit": [f"{s}TurnoverDr"], "acc_credit": [f"{s}TurnoverCr"], "acc_end": [f"{s}ClosingBalance"]}
+        for ns in (["Account_Key"], *names.values()):
+            _need(rows, e, ns)
+        accounts = await self._accounts(e["chart"], e.get("accounts") or [""])
+        sums: dict[tuple[str, str], Decimal] = {}
+        for r in rows:
+            for kind, ns in names.items():
+                if (v := num(_first(r, ns))) and r["Account_Key"] in accounts:
+                    k = accounts[r["Account_Key"]], kind
+                    sums[k] = sums.get(k, Decimal(0)) + v
+        recs = []
+        for (account, kind), v in sorted(sums.items()):
+            code, _, name = account.partition(" ")
+            if v:
+                recs.append({"kind": kind, "date": end, "doc_number": code, "item": name or code, "amount": v, "text": f"Период {start:%d.%m.%Y}–{end:%d.%m.%Y}"})
+        return Pull(f"1С обороты по счетам {start:%Y-%m}", "osv", json.dumps({"entity": e["entity"], "from": f"{start}", "to": f"{end}", "value": rows}, ensure_ascii=False).encode(), "json", recs)
 
     # ---------- balances ----------
     async def _balances(self, dataset: str, day: date) -> Pull:
@@ -230,6 +313,10 @@ def _json(raw: bytes) -> dict[str, Any]:
     if not isinstance(d, dict):
         raise ConnectorError("1С прислала неожиданный ответ")
     return d
+
+
+def _signed(v: Decimal | None, sign: int) -> Decimal | None:
+    return None if v is None else v * sign
 
 
 def _published(e: dict[str, Any], have: set[str]) -> bool:

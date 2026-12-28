@@ -257,3 +257,17 @@ async def test_month_report_is_not_added_to_daily_records(system, biz):
     assert card.amount == 4000
     assert [p["key"] for p in led.series("month")] == ["2025-03", "2025-04"] and led.series("day")[-1]["revenue"] == 1000
     assert ledger.load(ledger.Scope(biz, date(2025, 4, 10), date(2025, 4, 30))).metrics()["revenue"].value is None  # half of a monthly sum is unknown
+
+
+async def test_log_of_actions(system, biz):
+    s, people = system(), ["Асель", "Дана", "Ержан", "Мира"]
+    log = [[datetime(2025, 3, d, 14), p, "Удаление блюда из заказа", f"{d}{i}", 1500, ""] for d in range(1, 11) for i, p in enumerate(people) if p == "Ержан" or d in (2, i)]
+    log += [[datetime(2025, 3, 5, 9), "Мира", "Вход в систему", None, None, None]]
+    await add(s, biz, book([["Журнал событий"], ["Дата и время", "Сотрудник", "Событие", "№ заказа", "Сумма", "Комментарий"], *log], "События"), "события.xlsx")
+    await add(s, biz, book([["Дата", "Сотрудник", "Часы"], *([datetime(2025, 3, d), p, 10] for d in range(1, 11) for p in people if (p, d) not in (("Ержан", 6), ("Ержан", 7)))], "Табель"), "табель.xlsx")
+    await settle(s)
+    led = ledger.load(ledger.Scope(biz))
+    assert {r.kind for r in led.rows} == {"action", "shift"} and len(led.of("action")) == len(log)
+    cards = {d.rule: d for d in Detectors(led).hr()}
+    assert cards["HRA-05"].extra["employee"] == "Ержан" and cards["HRA-05"].amount == 15000 and cards["HRA-05"].category == "suspicious"
+    assert "07.03" in cards["HRA-06"].problem and "06.03" not in cards["HRA-06"].problem, "a night shift may end on the next day"
