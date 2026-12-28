@@ -18,6 +18,7 @@ function claudeAi() {
     return { array: [], boolean: true, integer: s.minimum ?? 0, number: s.minimum ?? 0 }[s.type] ?? `ответ ${name}`;
   };
   const sample = async (prompt, o) => {
+    if (window.refuse) throw { code: 'not_granted', message: 'no' };
     if (window.outOfLimit) throw { code: 'rate_limited', reason: 'usage_limit', message: 'limit' };
     const schema = JSON.parse(prompt.slice(prompt.lastIndexOf('\n{') + 1)), ask = { bytes: new Blob([prompt]).size, images: o.images?.length || 0, prompt, tools: [] };
     asks.push(ask);
@@ -55,14 +56,20 @@ function claudeAi() {
   await btn('Открыть отчёт').click();
   for (const [i, [label, ext]] of [['PDF', 'pdf'], ['Word', 'docx'], ['Excel', 'xlsx']].entries()) { await btn(label).click(); const [name, data] = await file(i); must(name.endsWith(`.${ext}`), `${label}: ${name}, ${data.length}`); fs.writeFileSync(path.join(out, `report.${ext}`), data); }
 
-  // Claude: only after consent, kept even when the page is closed at once
-  must((await p.innerText('#claude')).includes('нужно согласие') && (await p.evaluate(() => asks.length)) === 0, 'nothing is sent to Claude without consent');
-  await p.click('#claude a');
-  await p.locator('label', { hasText: 'Клиент разрешил передавать данные' }).click(); await p.locator('label', { hasText: 'Клиент разрешил передавать фотографии' }).click();
-  await p.getByPlaceholder('Например', { exact: false }).last().fill('Владелец'); await p.locator('.set .btn.primary').first().click();
-  await p.getByText('Согласие записано').waitFor();
-  const second = await api(`/businesses/${demo}/audits`, 'POST', { use_ai: true });
-  await p.waitForFunction(() => asks.length > 0);
+  // Claude: one press on the core; nothing leaves the page before it
+  await p.evaluate((b) => { location.hash = `#/${b}/command`; }, demo); await p.waitForSelector('.stage');
+  must((await p.innerText('#claude')).includes('Подключить Claude') && (await p.innerText('.core')).includes('нажмите, чтобы подключить') && (await p.evaluate(() => asks.length)) === 0, 'nothing is sent to Claude without consent');
+  const window1 = p.locator('dialog', { hasText: 'Подключить Claude' });
+  await p.evaluate(() => { refuse = true; }); await p.locator('.core').click(); await btn('Подключить').click(); await window1.getByText('Вы не разрешили').waitFor();
+  must(!(await api('/businesses'))[0].consent.data, 'claude.ai was refused: the reason is on the screen, no consent is written');
+  await p.evaluate(() => { refuse = false; }); await btn('Подключить').click(); await p.locator('dialog', { hasText: 'Ядро работает' }).waitFor();
+  await p.locator('.core', { hasText: 'готов к работе' }).waitFor();
+  must((await p.innerText('#claude')).includes('Claude подключён') && await p.getByRole('button', { name: 'Подключить Claude' }).count() === 0, 'the core is on after one press');
+  must((await api('/businesses'))[0].consent.person === 'DEMO, данные вымышлены' && await p.evaluate(() => asks.length === 1 && asks[0].bytes < 1500), 'the check sends no data of the business');
+  const seen = await p.evaluate(() => asks.length);
+  await btn('Начать аудит с Claude').click();
+  await p.waitForFunction((n) => asks.length > n, seen); await p.locator('.core.busy').waitFor(); step('the audit with Claude starts from the same window');
+  const second = (await api(`/businesses/${demo}/audits`))[0];
   await open();
   const ai = await audited(second.id), asks = await p.evaluate(() => asks);
   must(ai.status === 'done' && ai.tasks.every((t) => t.ai?.status === 'ok' || t.agent === 'ocr'), 'closed in the middle of an audit: it goes on by itself, every agent has asked Claude');
@@ -85,6 +92,11 @@ function claudeAi() {
   const mine = (await api('/businesses')).find((b) => b.name === 'Кафе').id;
   for (const d of await settled(mine)) result.files[d.name] = { doc: await api(`/documents/${d.id}`), records: await api(`/documents/${d.id}/records?limit=500`) };
   step(`own files: ${Object.keys(result.files).length}`);
+  await p.evaluate(() => { outOfLimit = false; }); await p.click('#claude a'); await btn('Подключить').click(); await p.locator('dialog .note', { hasText: 'Без согласия клиента' }).waitFor();
+  await p.locator('dialog label', { hasText: 'передавать данные документов' }).click(); await btn('Подключить').click(); await p.locator('dialog .note', { hasText: 'Укажите, кто дал согласие' }).waitFor();
+  must(!(await api('/businesses')).find((b) => b.id === mine).consent.data, 'real files: no consent, no connection');
+  await p.getByLabel('Кто дал согласие').fill('Владелец'); await btn('Подключить').click(); await p.locator('dialog', { hasText: 'Ядро работает' }).waitFor(); await btn('Позже').click();
+  const { data, images, person } = (await api('/businesses')).find((b) => b.id === mine).consent; must(data && !images && person === 'Владелец', 'real files: exactly what the client has permitted');
   must((await raw(`/businesses/${mine}/connections`, { method: 'POST', body: '{}' })).status === 409, 'no connection to 1C or iiko from a page');
 
   // a copy in one file and back, one tab at a time

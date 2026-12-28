@@ -1,6 +1,7 @@
 // Shell: first start, login, navigation, live connection.
 import { h, fill, $, api, post, state, icon, button, field, dialog, toast, live, onEvent, WEB, select, link, badge, isAdmin, canEdit, ApiError, throttle, empty } from './core.js';
 import { hideTip } from './charts.js';
+import { connectClaude } from './connect.js';
 
 const VIEWS = [
   ['command', 'Командный центр', 'command'], ['documents', 'Документы', 'docs'], ['paper', 'Бумажный аудит', 'paper'], ['dashboard', 'Показатели', 'chart'], ['investigations', 'Расследование', 'search'],
@@ -17,7 +18,8 @@ export async function reloadBusinesses() {
 export async function refreshClaude() {
   state.claude = await api(`/claude/status${state.biz ? `?business_id=${state.biz.id}` : ''}`);
   const el = $('#claude'), { connected, problem, model } = state.claude, waits = connected && problem;
-  if (el) fill(el, h('a', { href: link('settings', ...(waits ? ['business'] : [])), title: problem || (WEB ? 'Отвечает через ваш аккаунт claude.ai' : model) }, badge(waits ? 'Claude: нужно согласие' : connected ? 'Claude подключён' : 'Claude не подключён', problem ? 'warn' : 'good')));
+  if (el) fill(el, h('a', { href: link('settings', 'claude'), onclick: (e) => { if (problem && state.biz) { e.preventDefault(); connectClaude().catch((x) => toast(x.message, 'bad')); } }, title: problem || (WEB ? 'Отвечает через ваш аккаунт claude.ai' : model) }, badge(problem && isAdmin() ? 'Подключить Claude' : waits ? 'Claude: нужно согласие' : connected ? 'Claude подключён' : 'Claude не подключён', problem ? 'warn' : 'good')));
+  document.dispatchEvent(new Event('claude'));
 }
 
 function auth(info) {

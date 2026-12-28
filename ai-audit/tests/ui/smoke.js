@@ -35,8 +35,9 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   must((await p.locator('.demo').innerText()).includes('DEMO'), 'предприятие помечено DEMO');
   let paused = false;
   for (let i = 0; i < 6 && !paused; i += 1) { // the audit of DEMO takes about a second, so the pause is caught on the run
+    await p.evaluate(() => { const box = document.querySelector('.controls'); new MutationObserver((_, o) => { const b = [...box.querySelectorAll('.btn')].find((x) => x.textContent === 'Приостановить'); if (b) { o.disconnect(); b.click(); } }).observe(box, { childList: true }); }); // pressed the moment it appears
     await btn('Начать аудит').click(); await btn('Начать аудит', dlg()).click();
-    paused = await btn('Приостановить').click({ timeout: 1500 }).then(() => btn('Продолжить').waitFor({ timeout: 3000 })).then(() => true, () => false);
+    paused = await btn('Продолжить').waitFor({ timeout: 4000 }).then(() => true, () => false);
     if (!paused) await btn('Сформировать отчёт').waitFor();
   }
   must(paused, 'кнопка «Приостановить» останавливает аудит');
@@ -115,6 +116,8 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await p.locator('.recs tbody tr', { hasText: '5 000' }).waitFor(); step('запись внесена вручную рядом с фото'); await shot('photo');
 
   // sources and settings
+  await go('command'); await p.locator('.core').click(); await field('API-ключ Claude').waitFor(); await btn('Подключить', dlg()).click(); await dlg().getByText('Введите API-ключ').waitFor();
+  await field('API-ключ Claude').fill('sk-ant-x'); await btn('Подключить', dlg()).click(); await dlg().getByText('Без согласия клиента').waitFor(); await p.keyboard.press('Escape'); step('ядро подключается одним окном: ключ и согласие');
   await go('sources'); await btn('Подключить систему').click(); await field('Название').fill('iiko'); await field('Адрес').fill('https://example.iiko.it'); await btn('Сохранить', dlg()).click(); await toast('только на чтение');
   await dlg().getByText('права только на чтение').click(); await btn('Сохранить', dlg()).click(); await p.locator('.conn').waitFor(); step('подключение требует пользователя только для чтения');
   await go('settings/claude'); await p.getByLabel('API-ключ Claude').fill('wrong'); await btn('Сохранить ключ').click(); await toast('sk-ant-'); step('неверный ключ отклонён'); await shot('claude');

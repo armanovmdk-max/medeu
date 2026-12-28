@@ -1,8 +1,9 @@
 // Live command center. Everything on the screen comes from the database and the event stream.
-import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB } from '../core.js';
+import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, isAdmin, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB } from '../core.js';
 import { uploadDialog } from './documents.js';
 import { showFinding, MANY } from './investigations.js';
 import { scene } from '../scene.js';
+import { connectClaude } from '../connect.js';
 
 const STAGES = ['received', 'stored', 'ocr', 'extract', 'table', 'arithmetic', 'handoff', 'match', 'deviations', 'conclusion'];
 const watched = new Set(); // audits whose course was already shown on this visit
@@ -13,7 +14,7 @@ export default async function command({ signal, biz }) {
   const events = await api(`/events?business_id=${biz.id}&limit=250`), newest = events.at(-1)?.id || 0;
 
   const controls = h('div', { class: 'row controls' }), phases = h('ol', { class: 'phases' }), clockEl = h('div', { class: 'elapsed' }), sums = h('div', { class: 'sums' }), left = h('p', { class: 'mute left' });
-  const live = scene({ signal, onAgent: openAgent, onReplay: replay, onCore: () => (location.hash = link('settings', 'claude')), docsLink: link('documents'), reportLink: (id) => link('reports', id) });
+  const live = scene({ signal, onAgent: openAgent, onReplay: replay, onCore: () => (state.claude?.problem ? connectClaude().catch((x) => toast(x.message, 'bad')) : (location.hash = link('settings', 'claude'))), docsLink: link('documents'), reportLink: (id) => link('reports', id) });
   const feed = h('ol', { class: 'feed', 'aria-label': 'Лента событий' }), line = h('div', { class: 'pipes' });
 
   const elapsed = () => (audit ? audit.progress.active_ms + (audit.status === 'running' ? Date.now() - at : 0) : 0);
@@ -29,6 +30,7 @@ export default async function command({ signal, biz }) {
       if (['done', 'stopped', 'error'].includes(st)) kids.push(button('Повторить проверку', async () => { if (await ask('Повторить проверку?', 'Все 13 агентов проверят данные заново. Ваши решения по карточкам сохранятся.', 'Повторить')) await act('retry'); }, { ico: 'repeat' }));
       if (st === 'done') kids.push(button('Сформировать отчёт', () => act('report'), { ico: 'report', title: 'Пересобрать отчёт с учётом ваших решений' }));
     }
+    if (state.claude?.problem && isAdmin()) kids.push(button('Подключить Claude', connectClaude, { ico: 'plug', kind: 'glow' }));
     if (audit?.report_at) kids.push(button('Открыть отчёт', () => go('reports', audit.id), { ico: 'report' }), button('Экспорт PDF', () => download(`/audits/${audit.id}/report/pdf`), { ico: 'down' }));
     fill(controls, kids);
   }
@@ -36,7 +38,7 @@ export default async function command({ signal, biz }) {
 
   function drawAudit() {
     drawControls();
-    const claude = state.claude?.problem ?? audit?.claude.problem;
+    const claude = state.claude?.problem || (audit?.status === 'running' && audit.claude.problem); // what stopped Claude in a finished audit may be gone
     live.show({ audit, docs, claude: claude || '', sub: audit?.claude.calls ? `${plural(audit.claude.calls, 'запрос', 'запроса', 'запросов')}${WEB ? '' : ` · ${num(audit.claude.cost_usd, 2)} $`}` : WEB ? 'ваш аккаунт claude.ai' : state.claude?.model || '' }, asked);
     const p = audit?.progress;
     fill(phases, (p?.phases || Object.entries(state.dict.phases).map(([n, x]) => ({ n, name: x.name, target_from: x.from, target_to: x.to, status: 'pending' }))).map((x) => h('li', { class: x.status, style: { flexGrow: x.target_to - x.target_from } }, h('i', null, h('b', { style: { width: `${x.tasks ? (x.done / x.tasks) * 100 : 0}%` } })), h('span', null, x.name), h('small', null, `${x.target_from}–${x.target_to} мин${x.tasks ? ` · ${x.done} из ${x.tasks}` : ''}`))));
@@ -93,7 +95,7 @@ export default async function command({ signal, biz }) {
     const waiting = docs.reduce((n, d) => n + d.to_review, 0), un = check('Учитывать неподтверждённые записи', { disabled: !waiting }), ai = check('Использовать Claude', { checked: !state.claude?.problem, disabled: Boolean(state.claude?.problem) });
     const branch = f.branches.map((b) => check(b, { value: b })), src = f.sources.map((x) => check(label('sources', x), { value: x, checked: true }));
     const d = dialog('Новый аудит', [h('div', { class: 'two' }, field('Начало периода', from), field('Конец периода', to)), h('fieldset', null, h('legend', null, 'Источники'), src), branch.length > 1 && h('fieldset', null, h('legend', null, 'Подразделения'), branch, h('small', null, 'Ничего не отмечено — проверяются все')),
-      h('fieldset', null, h('legend', null, 'Условия'), un, waiting ? h('small', null, `Ждут проверки: ${plural(waiting, 'запись', 'записи', 'записей')}. С такими данными вывод не станет подтверждённой потерей`) : null, ai, state.claude?.problem && h('small', null, `${state.claude.problem} Расчёты выполнит программа.`))], { actions: [button('Начать аудит', async () => {
+      h('fieldset', null, h('legend', null, 'Условия'), un, waiting ? h('small', null, `Ждут проверки: ${plural(waiting, 'запись', 'записи', 'записей')}. С такими данными вывод не станет подтверждённой потерей`) : null, ai, state.claude?.problem && h('small', null, `${state.claude.problem} Расчёты выполнит программа.`), state.claude?.problem && isAdmin() && button('Подключить Claude', () => { d.close(); return connectClaude(); }, { ico: 'plug', kind: 'small' }))], { actions: [button('Начать аудит', async () => {
       const sources = src.filter((x) => x.input.checked).map((x) => x.input.value);
       if (!sources.length) throw new Error('Отметьте хотя бы один источник');
       await post(`/businesses/${biz.id}/audits`, { period_from: from.value || null, period_to: to.value || null, sources: sources.length === src.length ? [] : sources, branches: branch.filter((x) => x.input.checked).map((x) => x.input.value), include_unconfirmed: un.input.checked, use_ai: ai.input.checked });
@@ -123,7 +125,7 @@ export default async function command({ signal, biz }) {
   events.slice(-60).forEach((e) => addEvent(e)); drawDocs(); drawAudit();
   if (!audit) { events.filter((e) => Date.now() - Date.parse(e.at) < 20000).forEach(live.event); setTimeout(() => !signal.aborted && lookFirst(), 500); } // the documents came while the screen was opening
   if (audit?.status === 'done' && !watched.has(audit.id)) setTimeout(() => !signal.aborted && replay().then(lookFirst, () => {}), 700);
-  if (!state.claude) setTimeout(() => !signal.aborted && drawAudit(), 600);
+  document.addEventListener('claude', drawAudit, { signal });
   return [
     h('div', { class: 'bar' }, controls, clockEl), phases, left,
     h('div', { class: 'deck' }, live.el, h('section', { class: 'panel events' }, h('header', { class: 'ph' }, h('h2', null, 'События'), badge('в реальном времени', 'run')), feed)),

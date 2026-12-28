@@ -32,6 +32,7 @@ from audit.core.queue import TemporaryError
 from audit_web.bridge import Bridge, PageError
 
 MODEL = "claude.ai"
+CHECKING = "Проверяю связь с Claude. Подождите несколько секунд."
 TIERS = {"default": "Обычная", "complex": "Самая сильная"}
 MAX_PROMPT = 250_000  # bytes; the page allows 262144
 MAX_TOOL_ANSWER = 30_000
@@ -53,7 +54,7 @@ class AccountClaude(ClaudeClient):
     def __init__(self, bridge: Bridge) -> None:
         super().__init__()
         self._bridge = bridge
-        self._why: str | None = "Проверяю связь с Claude."
+        self._why: str | None = CHECKING
         self._images = self._tools = False
         self._fails = 0
         self._slots = asyncio.Semaphore(2)
@@ -89,6 +90,10 @@ class AccountClaude(ClaudeClient):
 
         if self._why in OFF.values():  # the reason may be gone by now, and the person asks to try again
             self._why = None
+        for _ in range(120):  # the button can be pressed before claude.ai has answered the page
+            if self._why != CHECKING:
+                break
+            await asyncio.sleep(0.25)
         t0 = time.perf_counter()
         await self.ask(Context("connection_test"), "Ты проверяешь подключение.", "Верни ok=true.", Pong, cache=False, effort="low")
         return {"ok": True, "model": MODEL, "ms": round((time.perf_counter() - t0) * 1000), "cost_usd": 0, "tokens_in": 0, "tokens_out": 0}

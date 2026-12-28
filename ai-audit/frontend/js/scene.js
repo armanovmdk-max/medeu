@@ -1,6 +1,6 @@
 // The live scene: thirteen agents at work and the papers that fly between them.
 // It plays only events of the journal, in their order. A quick audit takes a second, so the scene plays it slower and says so.
-import { h, s, fill, state, icon, badge, button, STATUS, GLYPH, num, plural, motion } from './core.js';
+import { h, s, fill, state, icon, badge, button, STATUS, GLYPH, num, plural, motion, isAdmin } from './core.js';
 import { bot } from './bots.js';
 
 // around the core clockwise in the order of work; on a narrow screen css/app.css puts them in three columns
@@ -114,8 +114,8 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
     const n = Object.values(seen).filter((x) => x.status === 'running').length;
     core.classList.toggle('busy', n > 0); core.classList.toggle('off', Boolean(real.claude));
     coreText.textContent = real.claude ? 'не подключён' : n ? `работает: ${plural(n, 'задача', 'задачи', 'задач')}` : 'готов к работе';
-    coreSub.textContent = real.claude ? 'считает только программа' : real.sub;
-    core.title = real.claude || 'Настройки Claude';
+    coreSub.textContent = real.claude ? (isAdmin() ? 'нажмите, чтобы подключить' : 'считает только программа') : real.sub;
+    core.title = real.claude ? `${real.claude} Нажмите, чтобы подключить` : 'Настройки Claude';
   }
   function caption() {
     const { audit } = real, late = playing && !record && (queue.length > 12 || (audit && audit.status !== 'running' && since.audit));
