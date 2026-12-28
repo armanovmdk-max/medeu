@@ -117,7 +117,7 @@ class Iiko(Connector):
             goods = await self._products()
             yield Pull(f"iiko остатки на {at}", dataset, raw, "json", [
                 {"kind": "stock_book", "date": at, "item": goods.get(b.get("product"), b.get("product")), "qty": num(b.get("amount")), "amount": num(b.get("sum")), "text": f"склад {b.get('store') or ''}".strip()}
-                for b in _json(raw) or []])
+                for b in _json(raw) or []], at)
         elif dataset == "recipes":
             raw = await self._get("/resto/api/v2/assemblyCharts/getAll", {"dateFrom": f"{start}", "dateTo": f"{end}", "includeDeletedProducts": "false", "includePreparedCharts": "false"})
             goods, units = await self._products(), self._names.get("units", {})

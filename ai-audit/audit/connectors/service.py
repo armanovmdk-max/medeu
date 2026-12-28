@@ -12,7 +12,7 @@ from sqlalchemy import select
 from audit.connectors.base import Connector, Pull
 from audit.connectors.iiko import Iiko
 from audit.connectors.onec import OneC
-from audit.connectors.transport import ConnectorError, WriteForbidden
+from audit.connectors.transport import ConnectorError, NoData, WriteForbidden
 from audit.core import vault
 from audit.core.events import emit
 from audit.core.queue import JobQueue, TemporaryError, in_thread
@@ -83,15 +83,21 @@ class ConnectorService:
         try:
             async with await in_thread(self._open, c) as x:
                 for ds in chosen:
-                    parts = months(start, end)
+                    parts, empty = months(start, end), ""
                     for m1, m2 in parts[-1:] if ds == "recipes" else parts:
                         try:
                             async for p in x.pull(ds, m1, m2):
                                 done += await in_thread(self._save, c, p, m1)
+                            empty = ""
+                        except NoData as e:
+                            empty = str(e)
                         except ConnectorError as e:
                             problems.append(f"{cls.datasets[ds]}: {e}")
                             emit("sync.problem", f"{c.name}: {cls.datasets[ds]} — {e}", business_id=c.business_id, level="warning")
                             break  # the same section will fail for other months too
+                    if empty:  # months before the start of work may be empty, the last one should not be
+                        problems.append(f"{cls.datasets[ds]}: {empty}")
+                        emit("sync.problem", f"{c.name}: {cls.datasets[ds]} — {empty}", business_id=c.business_id, level="warning")
         except (ConnectorError, WriteForbidden, vault.VaultError) as e:
             self._mark(connection_id, "error", str(e), checked=True)
             emit("sync.error", f"{c.name}: {e}", business_id=c.business_id, level="error")
@@ -111,18 +117,26 @@ class ConnectorService:
     def _save(self, c: Connection, p: Pull, month: date) -> int:
         if not p.records:
             return 0
-        key = f"{p.dataset}|{'' if p.dataset == 'stock' else p.name}|{month:%Y-%m}"
+        key = f"{p.dataset}|{'' if p.at else p.name}|{month:%Y-%m}"
+        meta = {"sync_key": key, **({"snapshot": c.base_url, "at": p.at.isoformat()} if p.at else {})}
         saved = storage.save_bytes(p.raw, p.ext)
         try:
-            doc = register_saved(c.business_id, saved, f"{p.name}.{p.ext}", user=c.name, source=c.system, doc_type=p.dataset, connection_id=c.id, meta={"sync_key": key})
-        except Duplicate:
-            return 0  # nothing has changed since the last load
+            doc = register_saved(c.business_id, saved, f"{p.name}.{p.ext}", user=c.name, source=c.system, doc_type=p.dataset, connection_id=c.id, meta=meta)
+            fresh = True
+        except Duplicate as e:
+            doc, fresh = e.document_id, False
         with session_scope() as db:
+            if not fresh:
+                d = db.get(Document, doc)
+                if d.status != "rejected" or "replaced_by" not in (d.meta or {}):
+                    return 0  # nothing has changed since the last load
+                # the system has returned to an earlier state: that answer is valid again
+                d.connection_id, d.status, d.meta = c.id, "queued", {k: v for k, v in d.meta.items() if k != "replaced_by"}
             for old in db.scalars(select(Document).where(Document.connection_id == c.id, Document.id != doc, Document.status != "rejected")):
                 if (old.meta or {}).get("sync_key") == key:
                     old.status, old.meta = "rejected", {**old.meta, "replaced_by": doc}
             rows = []
-            for n, r in enumerate(p.records, 1):
+            for n, r in enumerate(p.records if fresh else [], 1):
                 bad = r["kind"] in tx.MONEY_KINDS and r.get("amount") is None or (r.get("date") is None and r["kind"] not in tx.UNDATED_KINDS)
                 rows.append(Record(**{"business_id": c.business_id, "document_id": doc, "row": n, "source": c.system, "text": "", "flags": (["no_amount"] if r.get("amount") is None and r["kind"] in tx.MONEY_KINDS else [])
                                       + (["no_date"] if r.get("date") is None and r["kind"] not in tx.UNDATED_KINDS else []), "status": "review" if bad else "confirmed", "confidence": 1.0, **r}))

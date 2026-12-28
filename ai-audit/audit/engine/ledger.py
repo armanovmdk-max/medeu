@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy import or_, select
 
-from audit.db.models import Business, Document, Record
+from audit.db.models import Business, Connection, Document, Record
 from audit.db.session import session_scope
 from audit.engine import taxonomy as tx
 from audit.engine.values import norm_name
@@ -135,11 +135,12 @@ class Metric:
 
 
 class Ledger:
-    def __init__(self, rows: list[Row], profile: dict[str, Any] | None = None, excluded: int = 0):
+    def __init__(self, rows: list[Row], profile: dict[str, Any] | None = None, excluded: int = 0, snapshots: dict[int, bool] | None = None):
         self.rows = rows
         self.by_id = {r.id: r for r in rows}
         self.profile = profile or {}
         self.excluded = excluded  # unconfirmed rows left out
+        self.snapshots = snapshots or {}  # documents with balances of a whole system: is it the last one
         self._kinds: dict[str, list[Row]] = defaultdict(list)
         for r in rows:
             self._kinds[r.kind].append(r)
@@ -225,7 +226,8 @@ class Ledger:
 
     @property
     def days(self) -> list[date]:
-        return sorted({r.date for r in self.rows if r.date and r.kind not in ("note", "recipe")})
+        """Days with operations. The day when balances were read from a system is not one of them."""
+        return sorted({r.date for r in self.rows if r.date and r.kind not in ("note", "recipe") and r.document_id not in self.snapshots})
 
     # ---------- stock value ----------
     def stock_value(self) -> tuple[tuple[date, Decimal] | None, tuple[date, Decimal] | None]:
@@ -236,6 +238,20 @@ class Ledger:
                 by_day[r.date] += r.amount
         ds = sorted(by_day)
         return ((ds[0], by_day[ds[0]]), (ds[-1], by_day[ds[-1]])) if len(ds) >= 2 else (None, None)
+
+    def latest_stock(self) -> list[Row]:
+        """Goods by the books on the last known day, from one source: two systems often keep the same goods."""
+        src: dict[str, list[Row]] = defaultdict(list)
+        for r in self.of("stock_book"):
+            if r.date and self.snapshots.get(r.document_id) is not False:
+                src[r.source].append(r)
+        rank = {s: i for i, s in enumerate(self.cost_priority)}
+        for s in sorted(src, key=lambda s: (all(r.amount is None for r in src[s]), rank.get(s, 99))):
+            if live := [r for r in src[s] if r.document_id in self.snapshots]:
+                return live
+            last = max(r.date for r in src[s])
+            return [r for r in src[s] if r.date == last]
+        return []
 
     def _covers_period(self, first: date, last: date, slack: int = 5) -> bool:
         """Two inventories describe the period only when they stand at its edges."""
@@ -355,6 +371,12 @@ class Ledger:
             snap = self.latest_debts(kind)
             put(key, lab, total(snap), "Σ последних известных остатков долга по каждому контрагенту", snap)
 
+        goods = self.latest_stock()
+        priced = [r for r in goods if r.amount is not None]
+        put("stock", "Остатки товара по учёту", total(priced), "Σ стоимости остатков на последнюю известную дату" + (f" ({max(r.date for r in goods):%d.%m.%Y})" if goods else ""), goods,
+            "partial" if len(priced) < len(goods) else "actual", warnings=[f"Стоимость есть только у {len(priced)} из {len(goods)} позиций."] if priced and len(priced) < len(goods) else
+            ["Источник прислал количество без стоимости."] if goods and not priced else [])
+
         ci, co, dep = self.of("cash_in"), self.of("cash_out"), self.of("cash_deposit")
         bi, bo = self.of("bank_in"), self.of("bank_out")
         if ci or co or bi or bo:
@@ -424,15 +446,25 @@ class Ledger:
         return out
 
     def latest_debts(self, kind: str) -> list[Row]:
+        """Last known debts. Balances of a whole system replace its earlier ones completely:
+        who is not there any more has paid. Other documents replace only the names they mention."""
         best: dict[str, list[Row]] = {}
+        live: dict[str, list[Row]] = defaultdict(list)
         for r in self.of(kind):
             if r.date and r.amount is not None:
                 k = norm_name(r.counterparty) or f"#{r.id}"
+                if (last := self.snapshots.get(r.document_id)) is not None:
+                    if last:
+                        live[k].append(r)
+                    continue
                 cur = best.get(k)
                 if not cur or r.date > cur[0].date:
                     best[k] = [r]
                 elif r.date == cur[0].date and r.document_id == cur[0].document_id:
                     cur.append(r)
+        for k, rs in live.items():
+            if k not in best or best[k][0].date <= max(r.date for r in rs):
+                best[k] = rs
         return [r for rs in best.values() for r in rs]
 
     # ---------- series and breakdowns ----------
@@ -537,11 +569,32 @@ def load(scope: Scope) -> Ledger:
         b = db.get(Business, scope.business_id)
         rows = [Row(*r) for r in db.execute(q.order_by(Record.id))]
         profile = dict(b.profile or {}) if b else {}
+        snapshots = _snapshots(db, scope)
     if scope.include_unconfirmed:
         used = rows
     else:
         used = [r for r in rows if r.status == "confirmed"]
-    return Ledger(used, profile, excluded=len(rows) - len(used))
+    return Ledger(used, profile, excluded=len(rows) - len(used), snapshots=snapshots)
+
+
+def _snapshots(db: Any, scope: Scope) -> dict[int, bool]:
+    """Balances read from 1C and iiko. One system is recognised by its address, so a connection that
+    was deleted and created again does not double the debts."""
+    out: dict[int, bool] = {}
+    last: dict[tuple[str, str], tuple[str, int]] = {}
+    for i, kind, meta, url in db.execute(select(Document.id, Document.doc_type, Document.meta, Connection.base_url).outerjoin(Connection, Connection.id == Document.connection_id)
+                                         .where(Document.business_id == scope.business_id, Document.status != "rejected", Document.doc_type.in_(("stock", "debts")))):
+        at = (meta or {}).get("at")
+        if not at or not (meta or {}).get("snapshot"):
+            continue
+        out[i] = False
+        if (scope.date_from and at < scope.date_from.isoformat()) or (scope.date_to and at > scope.date_to.isoformat()):
+            continue
+        k = (url or meta["snapshot"], kind)
+        last[k] = max(last.get(k, ("", 0)), (at, i))
+    for _, i in last.values():
+        out[i] = True
+    return out
 
 
 def compare_document(business_id: int, doc_id: int, tolerance: Decimal = Decimal(1)) -> dict[str, Any]:

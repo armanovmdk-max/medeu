@@ -268,15 +268,17 @@ class Detectors:
     def _inventory(self) -> list[Draft]:
         book, fact = self.led.of("stock_book"), self.led.of("stock_fact")
         self.use("Сверка инвентаризации", book, fact)
-        if not fact:
-            return self.skip("Склад: нет инвентаризаций, складские расхождения проверить нельзя.")
         out = []
         neg = [r for r in book if r.qty is not None and r.qty < 0]
         if neg:
-            out.append(Draft("STK-05", "deviation", f"Отрицательные остатки по учёту: {len(neg)}",
-                             "Товар продан или списан без прихода: " + ", ".join((r.item or "?") for r in neg[:5]) + ".",
+            last = {norm_name(r.item): r for r in sorted(neg, key=lambda r: r.date or date.min)}  # one item may be negative for several months
+            out.append(Draft("STK-05", "deviation", f"Отрицательные остатки по учёту: {len(last)}",
+                             "Товар продан или списан без прихода: " + ", ".join((r.item or "?") + (f" ({r.date:%d.%m.%Y})" if r.date else "") for r in list(last.values())[:5]) + ".",
                              "остаток по учёту < 0", None, neg[0].date, [], ids(neg), "mid", 0.9, ["приход внесён позже расхода"],
                              ["Проверить непроведённые накладные"]))
+        if not fact:
+            self.skip("Склад: нет инвентаризаций, складские расхождения проверить нельзя.")
+            return out
         prices = self.avg_price()
         fb = {(r.document_id, r.date, norm_name(r.item), r.branch): r for r in fact if r.item and r.qty is not None}
         groups: dict[tuple, list[tuple[Row, Row, Decimal, Decimal]]] = defaultdict(list)
@@ -868,7 +870,9 @@ class Detectors:
         for kind, name in (("receivable", "Нам не вернули долг"), ("payable", "Просроченный долг поставщикам")):
             rows = self.led.latest_debts(kind)
             self.use("Проверка задолженностей", rows)
-            late = [r for r in rows if (r.due_date and r.due_date < end) or (not r.due_date and r.date and (end - r.date).days > self.t("debt_days"))]
+            late = [r for r in rows if (r.due_date and r.due_date < end) or (not r.due_date and r.date and r.document_id not in self.led.snapshots and (end - r.date).days > self.t("debt_days"))]
+            if any(r.amount and not r.due_date and r.document_id in self.led.snapshots for r in rows):  # the day of the balance is not the day of the debt
+                self.skip(f"{tx.KINDS[kind]}: остатки из 1С показывают сумму, но не срок долга. Просрочку проверьте по актам сверки.")
             if late:
                 late.sort(key=lambda r: -r.amount)
                 out.append(Draft("ACC-04", "deviation", f"{name}: {len(late)}", "; ".join(f"{r.counterparty or r.employee or r.text[:30]} — {m(r.amount)}" + (f", срок {r.due_date:%d.%m.%Y}" if r.due_date else f", с {r.date:%d.%m.%Y}")

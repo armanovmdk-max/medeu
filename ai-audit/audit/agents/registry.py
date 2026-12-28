@@ -35,7 +35,7 @@ AGENTS: dict[str, Agent] = {a.id: a for a in (
           ("revenue", "refunds", "voids", "discounts"), ("cash_open", "cash_close", "cash_in", "cash_out", "cash_deposit", "refund", "void", "discount", "sale"),
           "Ты проверяешь движение наличных. Ищи закономерности по дням, времени и типам операций."),
     Agent("stock", "STOCK AUDITOR", "Аудитор склада", "СКЛ", "Инвентаризации, движение товара, списания", "stock",
-          ("writeoffs", "purchases", "cogs"), ("stock_book", "stock_fact", "receipt", "writeoff", "transfer", "purchase"),
+          ("stock", "writeoffs", "purchases", "cogs"), ("stock_book", "stock_fact", "receipt", "writeoff", "transfer", "purchase"),
           "Ты проверяешь остатки, недостачи и списания. Отличай пересорт и ошибки учёта от реальной потери."),
     Agent("foodcost", "FOOD COST ANALYST", "Аналитик себестоимости", "СЕБ", "Техкарты, нормы, фактический расход, маржа блюд", "foodcost",
           ("cogs", "gross_profit"), ("recipe", "sale", "purchase", "stock_fact"),

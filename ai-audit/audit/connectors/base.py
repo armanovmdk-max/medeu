@@ -20,6 +20,7 @@ class Pull:
     raw: bytes
     ext: str
     records: list[dict[str, Any]] = field(default_factory=list)
+    at: date | None = None  # balances: the complete state of the system on this day
 
 
 class Connector(ABC):

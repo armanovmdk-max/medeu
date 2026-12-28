@@ -3,7 +3,7 @@ import { h, fill, api, state, dialog, select, entries, field, table, facts, peri
 import { lineChart, waterfall, bars } from '../charts.js';
 
 const PRECISION = { actual: ['по данным', 'good'], partial: ['неполные данные', 'warn'], estimate: ['оценка', 'warn'], none: ['нет данных', 'mute'] };
-const TILES = ['revenue', 'cogs', 'gross_profit', 'opex', 'fixed', 'variable', 'payroll', 'rent', 'utilities', 'writeoffs', 'refunds', 'discounts', 'voids', 'purchases', 'receivable', 'payable', 'cash_flow', 'margin', 'guests', 'avg_check'];
+const TILES = ['revenue', 'cogs', 'gross_profit', 'opex', 'fixed', 'variable', 'payroll', 'rent', 'utilities', 'writeoffs', 'refunds', 'discounts', 'voids', 'purchases', 'stock', 'receivable', 'payable', 'cash_flow', 'margin', 'guests', 'avg_check'];
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 export const metricValue = (m) => (m.value === null ? 'нет данных' : m.unit === 'pct' ? `${num(m.value, 1)}%` : m.unit === 'int' ? num(m.value, 0) : money(m.value));
 const monthName = (k) => (/^\d{4}-\d{2}$/.test(k) ? `${MONTHS[Number(k.slice(5)) - 1]} ${k.slice(0, 4)}` : k);
