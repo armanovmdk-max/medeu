@@ -102,15 +102,13 @@ jobs:
           $r | ConvertTo-Json -Compress
       - name: The second double click opens the same program
         run: |
-          if ($IsWindows) { $out = cmd /c 'START.bat -NoBrowser' } else { $out = ./START.command --no-browser }
+          if ($IsWindows) { $out = cmd /c START.bat } else { $out = ./START.command }
           $out
           if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
-          if ("$out" -match 'устанавливаю') { throw "installed again" }
+          if ("$out" -match 'устанавливаю' -or "$out" -notmatch 'уже работает') { throw "not the same program" }
       - name: The shortcut on the desktop leads to the program
         if: runner.os == 'Windows'
         run: |
-          $l = Join-Path ([Environment]::GetFolderPath('Desktop')) 'AI Audit.lnk'
-          if (-not (Test-Path $l)) { throw 'no shortcut' }
-          $t = (New-Object -ComObject WScript.Shell).CreateShortcut($l)
-          "$($t.TargetPath) | $($t.IconLocation)"
-          if (-not (Test-Path $t.TargetPath)) { throw 'the shortcut is broken' }
+          $l = (New-Object -ComObject Shell.Application).NameSpace([Environment]::GetFolderPath('Desktop')).ParseName('AI Audit.lnk').GetLink
+          "$($l.Path) | $($l.WorkingDirectory)"
+          if ($l.Path -ne (Join-Path $PWD 'START.bat')) { throw 'the shortcut is broken' }

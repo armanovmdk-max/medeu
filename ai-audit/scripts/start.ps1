@@ -52,17 +52,23 @@ try {
         $desktop = [Environment]::GetFolderPath("Desktop")
         if ($desktop) {
             try {
-                $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $desktop "AI Audit.lnk"))
-                $link.TargetPath = Join-Path $root "START.bat"
+                # WScript.Shell cannot write Cyrillic paths on an English Windows, Shell.Application can fill an empty file
+                [IO.File]::WriteAllBytes((Join-Path $desktop "AI Audit.lnk"), @())
+                $link = (New-Object -ComObject Shell.Application).NameSpace($desktop).ParseName("AI Audit.lnk").GetLink
+                $link.Path = Join-Path $root "START.bat"
                 $link.WorkingDirectory = $root
-                $link.IconLocation = Join-Path $root "frontend\icon.ico"
+                $link.SetIconLocation((Join-Path $root "frontend\icon.ico"), 0)
                 $link.Save()
                 Write-Host "На рабочем столе появился ярлык AI Audit."
-            } catch { Write-Host "Ярлык создать не удалось, запускайте файл START." }
+            } catch {
+                Remove-Item -LiteralPath (Join-Path $desktop "AI Audit.lnk") -ErrorAction SilentlyContinue
+                Write-Host "Ярлык создать не удалось, запускайте файл START. ($($_.Exception.Message))"
+            }
         }
         [IO.File]::WriteAllText($stamp, $want)
     }
-    $more = if ($NoBrowser) { @("--no-browser") } else { @() }
+    $more = @()
+    if ($NoBrowser) { $more += "--no-browser" }
     & $venvPy -m audit start @more
     exit $LASTEXITCODE
 } catch {
