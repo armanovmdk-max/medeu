@@ -22,7 +22,7 @@ function claudeAi() {
     const schema = JSON.parse(prompt.slice(prompt.lastIndexOf('\n{') + 1)), ask = { bytes: new Blob([prompt]).size, images: o.images?.length || 0, prompt, tools: [] };
     asks.push(ask);
     const use = async (name, input) => { try { ask.tools.push(await o.tools.find((t) => t.name === name).execute(input, {})); } catch (e) { ask.tools.push(`! ${e.message}`); } };
-    if (o.tools?.length) { await use('aggregate', { kind: 'sale', by: 'month' }); await use('query_records', { kind: 'payroll', limit: 20 }); await use('calculate', { expression: '2+2*2' }); await use('calculate', { expression: '__import__("os")' }); }
+    if (o.tools?.length) { await use('aggregate', { kind: 'sale', by: 'month' }); await use('query_records', { kind: 'payroll', limit: 20 }); await use('calculate', { expression: '2+2*2' }); await use('calculate', { expression: '__import__("os")' }); await use('aggregate', { kind: 'нет такого' }); }
     return { text: `Ответ:\n\`\`\`json\n${JSON.stringify(make(schema, schema, ''))}\n\`\`\``, truncated: false };
   };
   sample.limits = async () => ({ images: { maxCount: 5 }, tools: { maxCount: 10 } });
@@ -67,7 +67,7 @@ function claudeAi() {
   const ai = await audited(second.id), asks = await p.evaluate(() => asks);
   must(ai.status === 'done' && ai.tasks.every((t) => t.ai?.status === 'ok' || t.agent === 'ocr'), 'closed in the middle of an audit: it goes on by itself, every agent has asked Claude');
   must(Math.max(...asks.map((a) => a.bytes)) < 256 * 1024 && asks.some((a) => a.tools.length), 'requests fit');
-  must(asks.filter((a) => a.tools.length).every(({ tools: [sum, pay, six, bad] }) => sum.includes('групп') && pay.includes('найдено') && /\b6\b/.test(six) && !/module|posix/.test(bad)), 'tools of the program answer Claude');
+  must(asks.filter((a) => a.tools.length).every(({ tools: [sum, pay, six, bad, wrong] }) => sum.includes('групп') && pay.includes('найдено') && /\b6\b/.test(six) && !/module|posix/.test(bad) && /^! kind: ./.test(wrong)), 'tools of the program answer Claude');
   const people = new Set();
   for (const d of await api(`/businesses/${demo}/documents`)) for (const r of (await api(`/documents/${d.id}/records?limit=500`)).rows) if (r.employee) people.add(r.employee);
   const names = [...people];

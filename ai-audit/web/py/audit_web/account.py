@@ -87,7 +87,7 @@ class AccountClaude(ClaudeClient):
         class Pong(BaseModel):
             ok: bool
 
-        if self._why == OFF["usage_limit"]:  # the limit comes back with time, the person asks to try again
+        if self._why in OFF.values():  # the reason may be gone by now, and the person asks to try again
             self._why = None
         t0 = time.perf_counter()
         await self.ask(Context("connection_test"), "Ты проверяешь подключение.", "Верни ok=true.", Pong, cache=False, effort="low")
@@ -174,7 +174,7 @@ class AccountClaude(ClaudeClient):
                 await ctx.on_step(f"{name}: {json.dumps(args, ensure_ascii=False)[:180]}")
             out = json.dumps(t.run(a), ensure_ascii=False, default=str)
         except ValidationError as e:
-            raise ValueError(str(e)[:500]) from e
+            raise ValueError("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())[:500]) from e  # one line: the page passes on only the last
         if len(out.encode()) > MAX_TOOL_ANSWER:
             raise ValueError("Ответ слишком большой. Уточни период, вид записи или название.")
         return out
