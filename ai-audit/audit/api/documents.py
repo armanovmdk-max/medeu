@@ -42,6 +42,7 @@ class DocPatch(BaseModel):
     source: str | None = None
     branch: str | None = Field(None, max_length=120)
     year_hint: int | None = Field(None, ge=1990, le=2100)
+    doc_date: dt.date | None = None  # for tables without dates
     rotation: int | None = None
 
 
@@ -175,7 +176,7 @@ def documents(business_id: int, u: Viewer, rejected: bool = False) -> list[dict]
 
 @router.post("/businesses/{business_id}/documents")
 async def upload(business_id: int, u: Auditor, svc: Svc, files: Annotated[list[UploadFile], File()], journal_id: Annotated[int | None, Form()] = None, source: Annotated[str, Form()] = "",
-                 doc_type: Annotated[str, Form()] = "", branch: Annotated[str, Form()] = "", year_hint: Annotated[int | None, Form()] = None) -> dict:
+                 doc_type: Annotated[str, Form()] = "", branch: Annotated[str, Form()] = "", year_hint: Annotated[int | None, Form()] = None, doc_date: Annotated[dt.date | None, Form()] = None) -> dict:
     b = business(u, business_id)
     if source and source not in tx.SOURCES or doc_type and doc_type not in tx.DOC_TYPES:
         raise HTTPException(422, "Неизвестный источник или тип документа")
@@ -188,7 +189,7 @@ async def upload(business_id: int, u: Auditor, svc: Svc, files: Annotated[list[U
                 doc = await asyncio.to_thread(banya.load, business_id, data, name, u.login)
             else:
                 doc = await asyncio.to_thread(register, business_id, f.file, name, user=u.login, journal_id=journal_id, source=source or None, doc_type=doc_type or None, branch=branch or None, demo=b.demo,
-                                              meta={"year_hint": year_hint} if year_hint else None)
+                                              meta={k: v for k, v in (("year_hint", year_hint), ("doc_date", doc_date.isoformat() if doc_date else None)) if v} or None)
             svc.docs.submit(doc)
             done.append({"id": doc, "name": name})
         except Duplicate as e:
@@ -230,7 +231,7 @@ def document(document_id: int, u: Viewer) -> dict:
         for p, s, n in db.execute(select(Record.page_id, Record.status, func.count()).where(Record.document_id == d.id).group_by(Record.page_id, Record.status)):
             st[p][s] = n
         meta = d.meta or {}
-        return {**_doc(d), "sha256": d.sha256, "checks": meta.get("checks"), "sheets": meta.get("sheets", []), "year_hint": meta.get("year_hint"), "journal": _journal(db.get(Journal, d.journal_id)) if d.journal_id else None,
+        return {**_doc(d), "sha256": d.sha256, "checks": meta.get("checks"), "sheets": meta.get("sheets", []), "year_hint": meta.get("year_hint"), "doc_date": meta.get("doc_date"), "journal": _journal(db.get(Journal, d.journal_id)) if d.journal_id else None,
                 "connection": db.get(Connection, d.connection_id).name if d.connection_id else None,
                 "pages": [{"id": p.id, "number": p.number, "label": p.label, "image": bool(p.image), "transcription": p.transcription, "notes": p.notes, "confidence": p.confidence, "status": p.status, "records": st[p.id]} for p in d.pages],
                 "records": {k: sum(x.get(k, 0) for x in st.values()) for k in tx.RECORD_STATUSES}, "related": _related(db, d),
@@ -279,6 +280,9 @@ def edit_document(document_id: int, body: DocPatch, u: Auditor, svc: Svc) -> dic
         for k, v in ch.items():
             if k == "year_hint":
                 d.meta = {**(d.meta or {}), "year_hint": v}
+                again = True
+            elif k == "doc_date":
+                d.meta = {**(d.meta or {}), "doc_date": v.isoformat() if v else None}
                 again = True
             elif v is not None or k == "branch":
                 again |= k in ("rotation", "doc_type") and getattr(d, k) != v

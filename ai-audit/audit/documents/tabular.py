@@ -385,12 +385,13 @@ def _by_label(label: str) -> str:
 
 # ---------------------------------------------------------------- import
 def import_sheet(sheet: Sheet, m: Mapping, *, year_hint: int | None = None, default_branch: str | None = None,
-                 exact: bool = True, file_name: str = "") -> Imported:
+                 exact: bool = True, file_name: str = "", on: date | None = None) -> Imported:
     """exact=True for files where digits are digits; PDF tables come with exact=False
-    and stay unconfirmed until a person looks at them."""
+    and stay unconfirmed until a person looks at them. `on` is the date a person gave for a document without dates."""
     if m.header_row < 0 or m.dataset == "unknown":
         return Imported(problems=[f"Лист «{sheet.name}»: не удалось определить столбцы или тип данных. Укажите их вручную."])
     imp = _Import(sheet, m, year_hint, default_branch, exact, file_name)
+    imp.on = on
     imp.run()
     return imp.out
 
@@ -412,6 +413,7 @@ class _Import:
         self.grouped = sheet.levels is not None or any(self._subtotal(r) for r in self.body[:5000])
         self.month_first = self._us_dates()
         self.bad_dates = 0
+        self.on: date | None = None
 
     # ---------- small helpers ----------
     def _us_dates(self) -> bool:
@@ -433,10 +435,12 @@ class _Import:
         return self.row[i] if i is not None and i < len(self.row) else None
 
     def num(self, f: str) -> Decimal | None:
+        if f not in self.col:
+            return None
         return parse_number(self.cell(f), "qty" if f in ("qty", "norm", "hours", "book_qty", "fact_qty", "balance_qty") else "money")
 
     def raw(self, f: str) -> str:
-        return "" if is_blank(v := self.cell(f)) else _s(v)
+        return "" if f not in self.col or is_blank(v := self.cell(f)) else _s(v)
 
     def add(self, kind: str, amount: Decimal | None = None, raw: Any = None, **over: Any) -> dict[str, Any]:
         r = {**self.base, "kind": kind, "amount": amount, "amount_raw": _s(raw)[:80], **over}
@@ -480,6 +484,9 @@ class _Import:
     def _default_date(self) -> tuple[date | None, list[str]]:
         """The date is written once above the table: "Накладная № 5 от 01.03.2025", "Инвентаризация на 31.01.2025"."""
         c, ds = self.cap, self.m.dataset
+        if self.on:
+            whole = c.one_month and c.period[0] != c.period[1] and ds not in ("stock", "debts", "osv", "recipes")
+            return self.on, ["date_inferred", *(["period_sum"] if whole else [])]
         if c.doc_date and ds not in ("osv", "debts", "stock"):
             return c.doc_date, ["date_inferred"]
         if ds in ("stock", "debts", "osv"):
@@ -559,7 +566,7 @@ class _Import:
         no_date = sum("no_date" in r["flags"] for r in self.out.records)
         if no_date and "date" not in self.col:
             self.out.problems.append(f"Лист «{self.sh.name}»: в таблице нет дат. " + ("Отчёт охватывает несколько месяцев: выгрузите его по месяцам или по дням."
-                                     if self.cap.period else "Укажите дату в строках или загрузите файл с периодом в заголовке."))
+                                     if self.cap.period else "Укажите дату документа: кнопка «Описание»."))
         if not self.out.records:
             self.out.problems.append(f"Лист «{self.sh.name}»: подходящих строк не найдено.")
 
@@ -798,9 +805,9 @@ class _Import:
         """Оборотно-сальдовая ведомость: one account by counterparties or goods, or the whole chart of accounts."""
         balances = {i for i, f in self.m.columns.items() if f in _BALANCES}
         name_col = next((i for i, f in self.m.columns.items() if f == "account"), min((i for i, h in enumerate(self.m.headers) if h and i not in balances), default=0))
-        end, start = (self.cap.period[1], self.cap.period[0]) if self.cap.period else (None, None)
+        end, start = (self.cap.period[1], self.cap.period[0]) if self.cap.period else (self.on, None)
         self.default_date, self.last_date, self.head = (end, []), None, {}
-        about = f"Период {start:%d.%m.%Y}–{end:%d.%m.%Y}" if end else ""
+        about = f"Период {start:%d.%m.%Y}–{end:%d.%m.%Y}" if start else ""
         levels = self.sh.levels[self.m.header_row + 1:] if self.sh.levels else [0] * len(self.body)
         lines: list[dict[str, Any]] = []
         name = ""

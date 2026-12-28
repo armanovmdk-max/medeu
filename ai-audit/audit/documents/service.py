@@ -201,7 +201,7 @@ class DocumentService:
             info = {"id": d.id, "biz": d.business_id, "name": d.name, "fmt": d.fmt, "path": storage.original_path(d.stored_as),
                     "rotation": d.rotation, "doc_type": d.doc_type, "source": d.source, "meta": dict(d.meta or {}),
                     "branch": d.branch, "kind": j.kind if j else d.doc_type,
-                    "year": (j.year_hint if j else None) or (d.meta or {}).get("year_hint"), "hint": j.hint if j else ""}
+                    "year": (j.year_hint if j else None) or (d.meta or {}).get("year_hint"), "hint": j.hint if j else "", "on": date.fromisoformat(v) if (v := (d.meta or {}).get("doc_date")) else None}
         fmt = info["fmt"]
         if fmt in storage.IMAGES:
             problems = await self._photo(info)
@@ -287,7 +287,7 @@ class DocumentService:
             await in_thread(self._page_status, page_id, "error")
             return [str(e)]
         page = ocr.OcrPage.model_validate(anon.show(page.model_dump()))
-        recs = ocr.to_records(page, year_hint=info["year"], source=info["source"])
+        recs = ocr.to_records(page, year_hint=info["year"], source=info["source"], on=info["on"])
         _stage(info["id"], info["biz"], "extract", f"Распознаны записи: {len(recs)} — «{info['name']}»", records=len(recs),
                cost_usd=float(usage.cost))
         new, kept = await in_thread(replace_records, info["id"], page_id, recs, keep_confirmed=True)
@@ -361,7 +361,7 @@ class DocumentService:
                 if m.header_row < 0 or m.dataset == "unknown":
                     guess = await self._ask_mapping(info, sh)
                     m = guess or m
-            res = await in_thread(tabular.import_sheet, sh, m, year_hint=info["year"], default_branch=info["branch"],
+            res = await in_thread(tabular.import_sheet, sh, m, year_hint=info["year"], default_branch=info["branch"], on=info["on"],
                                   exact=exact, file_name=f"{Path(info['name']).stem} {title}".strip())
             pid = await in_thread(self._page, info["id"], sh.page if not exact else n, sh.name)
             for r in res.records:
