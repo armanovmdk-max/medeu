@@ -104,8 +104,8 @@ class ConnectorService:
             self._mark(connection_id, "error", str(e), checked=True)
             emit("sync.error", f"{c.name}: {e}", business_id=c.business_id, level="error")
             return
-        text = f"Загружено записей: {done}" + (". Не загружено: " + "; ".join(problems) if problems else "")
-        self._mark(connection_id, "ok" if answers or not problems else "error", text, checked=True, synced=True)
+        text = f"Загружено записей: {done}" + (f". Не загружено разделов: {len(problems)}" if problems else "")
+        self._mark(connection_id, "ok" if answers or not problems else "error", "\n".join([text, *problems]), checked=True, synced=True)
         emit("sync.finished", f"{c.name}: {text}", business_id=c.business_id, level="warning" if problems else "success")
 
     def failed(self, kind: str, ref: int, err: str) -> None:

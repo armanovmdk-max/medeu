@@ -1,5 +1,5 @@
 // Read-only connections to 1C and iiko.
-import { h, fill, api, post, icon, button, status, dialog, field, select, check, facts, when, day, isAdmin, canEdit, onEvent, throttle, toast, ask, empty, go, state } from '../core.js';
+import { h, fill, api, post, icon, button, status, dialog, field, select, check, facts, when, day, isAdmin, canEdit, onEvent, throttle, toast, ask, empty, go, plural, state } from '../core.js';
 
 const SYS = { iiko: 'iikoServer / iikoChain', '1c': '1С:Предприятие (OData)' };
 const HELP = {
@@ -8,13 +8,15 @@ const HELP = {
 };
 
 export default async function sources({ signal, biz }) {
-  const list = h('div', { class: 'cards wide' }), docs = await api(`/businesses/${biz.id}/documents`);
+  const list = h('div', { class: 'cards wide' }), origin = h('div');
   async function load() {
-    const cs = await api(`/businesses/${biz.id}/connections`);
+    const [cs, docs] = await Promise.all([api(`/businesses/${biz.id}/connections`), api(`/businesses/${biz.id}/documents`)]);
     if (signal.aborted) return;
+    const by = {}; for (const d of docs) { by[d.source] ||= { n: 0, r: 0 }; by[d.source].n += 1; by[d.source].r += d.record_count; }
+    fill(origin, Object.keys(by).length ? facts(...Object.entries(by).map(([k, v]) => [state.dict.sources[k] || k, `${plural(v.n, 'документ', 'документа', 'документов')}, ${plural(v.r, 'запись', 'записи', 'записей')}`])) : h('p', { class: 'mute' }, 'Документов нет.'));
     fill(list, cs.length ? cs.map(card) : empty('Прямых подключений нет', 'Можно работать без них: загрузите выгрузки Excel, CSV или PDF в разделе «Документы». Прямое подключение только читает данные.', isAdmin() && !biz.demo && button('Подключить', () => edit(null), { kind: 'primary', ico: 'plug' }), canEdit() && button('Загрузить выгрузки', () => go('documents'), { ico: 'upload' })));
   }
-  const card = (c) => h('article', { class: 'card conn' }, h('header', null, h('h3', null, c.name), status(c.status)), h('p', { class: 'mute' }, SYS[c.system]), c.status_text && h('p', { class: c.status === 'error' ? 'err' : '' }, c.status_text), facts(['Адрес', c.base_url], ['Пользователь', c.login], ['Проверено', c.checked_at && when(c.checked_at)], ['Загружено', c.synced_at && when(c.synced_at)]),
+  const card = (c) => h('article', { class: 'card conn' }, h('header', null, h('h3', null, c.name), status(c.status)), h('p', { class: 'mute' }, SYS[c.system]), c.status_text && h('p', { class: c.status === 'error' ? 'err' : '' }, c.status_text.split('\n')[0]), c.status_text.includes('\n') && h('details', { open: c.status === 'error' }, h('summary', null, 'Почему не загружено'), h('ul', { class: 'plain' }, c.status_text.split('\n').slice(1).map((x) => { const i = x.indexOf(': '); return h('li', null, h('b', null, x.slice(0, i)), h('p', { class: 'mute' }, x.slice(i + 2))); }))), facts(['Адрес', c.base_url], ['Пользователь', c.login], ['Проверено', c.checked_at && when(c.checked_at)], ['Загружено', c.synced_at && when(c.synced_at)]),
     h('div', { class: 'row' }, canEdit() && button('Проверить', async () => { const r = await post(`/connections/${c.id}/test`); toast(r.text, r.status === 'ok' ? 'good' : 'bad'); await load(); }, { ico: 'ok' }), canEdit() && button('Загрузить данные', () => pull(c), { ico: 'down', kind: 'primary', disabled: c.status === 'sync' }), isAdmin() && button('Изменить', () => edit(c), { ico: 'edit' }), isAdmin() && button('Удалить', async () => { if (await ask('Удалить подключение?', 'Адрес и пароль будут стёрты. Загруженные документы останутся. Во внешней системе ничего не изменится.', 'Удалить', 'danger')) { await api(`/connections/${c.id}`, { method: 'DELETE' }); await load(); } }, { ico: 'close' })));
   function edit(c) {
     const sys = select(Object.entries(SYS), c?.system || 'iiko', { disabled: Boolean(c) }), name = h('input', { value: c?.name || '', maxLength: 200 }), url = h('input', { type: 'url', value: c?.base_url || '', placeholder: 'https://…' }), login = h('input', { value: c?.login || '', autocomplete: 'off' }), pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: c ? 'Сохранён. Введите, чтобы заменить' : '' }), conf = h('textarea', { rows: 5, value: Object.keys(c?.config || {}).length ? JSON.stringify(c.config, null, 2) : '', spellcheck: false }), ro = check('У этого пользователя права только на чтение'), help = h('ul');
@@ -37,7 +39,6 @@ export default async function sources({ signal, biz }) {
   const slow = throttle(load, 500);
   onEvent((e) => { if (e.business_id === biz.id && /^(sync|connection)\./.test(e.type)) slow(); }, signal);
   await load();
-  const by = {}; for (const d of docs) { by[d.source] ||= { n: 0, r: 0 }; by[d.source].n += 1; by[d.source].r += d.record_count; }
   return [h('div', { class: 'bar' }, h('p', { class: 'mute' }, icon('lock'), ' Запись во внешние системы заблокирована в программе: разрешены только перечисленные адреса чтения'), isAdmin() && button('Подключить систему', () => edit(null), { ico: 'plug', disabled: biz.demo, title: biz.demo ? 'В DEMO-предприятии реальные системы не подключаются' : '' })), list,
-    h('section', { class: 'panel' }, h('header', { class: 'ph' }, h('h2', null, 'Откуда сейчас данные')), Object.keys(by).length ? facts(...Object.entries(by).map(([k, v]) => [state.dict.sources[k] || k, `документов ${v.n}, записей ${v.r.toLocaleString('ru-RU')}`])) : h('p', { class: 'mute' }, 'Документов нет.'))];
+    h('section', { class: 'panel' }, h('header', { class: 'ph' }, h('h2', null, 'Откуда сейчас данные')), origin)];
 }

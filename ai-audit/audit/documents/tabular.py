@@ -78,14 +78,14 @@ COLUMN_RULES: list[tuple[str, str]] = [
     ("pay_transfer", r"^(сумма |оплата |оплачено |выручка |в т\.? ?ч\.? )*(kaspi.*|каспи.*|halyk.*|qr.*|перевод\w*|онлайн)$"),
     ("income", r"^приход|^доход|поступл|^кредит|зачислен|кіріс"),
     ("outcome", r"^расход|^дебет|списан|выплат\w* сумм|шығыс"),
-    ("amount", r"сумма|сомасы|выручка|стоимост|итого|всего|начислен|выплачен|к оплате|к выдаче|оборот|amount|total|\bsum\b"),
+    ("amount", r"сумма|сомасы|выручка|стоимост|итого|всего|начислен|выплачен|к оплате|к выдаче|оборот|^(наш |их |остаток )?(долг|задолж)|amount|total|\bsum\b"),
     ("text", r"коммент|назначен|описан|основан|причин|примечан|содержан|детали|наименование (расход|операц)|за что|comment"),
     ("item", r"номенклатур|товар|наименован|атауы|продукт|материал|услуг|позиц|item|product|^name"),
 ]
 _COMPILED = [(f, re.compile(rx)) for f, rx in COLUMN_RULES]
 # several columns fit one field: which of them is meant
 _BETTER = {"amount": r"с ндс|со скидк|с учетом скид", "qty": r"отпущ|принят|фактич|продан", "counterparty": r"поставщик|получател.*отправ|контрагент"}
-_WORSE = {"amount": r"без ндс|без скид", "cost": r"без ндс", "date": r"оплат|создан|изменен", "price": r"без ндс"}
+_WORSE = {"amount": r"без ндс|без скид|^долг|задолж", "cost": r"без ндс", "date": r"оплат|создан|изменен", "price": r"без ндс"}
 FIELD_LABELS = {
     "skip": "— не использовать —", "date": "Дата", "time": "Время", "doc_number": "Номер документа", "op": "Тип операции", "event": "Событие / действие",
     "item": "Товар / наименование", "dish": "Блюдо", "ingredient": "Ингредиент", "category": "Категория / статья",
@@ -349,7 +349,7 @@ def detect_dataset(f: set[str], titles: Iterable[str], sums: Iterable[str] = ())
         return "sales"
     for t in sums:  # "Дата; Выручка": the name of the money column says what the table is
         for ds, rx in TITLE_RULES:
-            if ds in ("sales", "expenses", "purchases", "payroll", "refunds", "discounts", "writeoffs") and re.search(rx, t.lower().replace("ё", "е")):
+            if ds in ("sales", "expenses", "purchases", "payroll", "refunds", "discounts", "writeoffs", "debts") and re.search(rx, t.lower().replace("ё", "е")):
                 return ds
     return "unknown"
 
@@ -414,6 +414,7 @@ class _Import:
         self.month_first = self._us_dates()
         self.bad_dates = 0
         self.on: date | None = None
+        self.name, self.guessed, self.signed = file_name, False, False
 
     # ---------- small helpers ----------
     def _us_dates(self) -> bool:
@@ -567,6 +568,8 @@ class _Import:
         if no_date and "date" not in self.col:
             self.out.problems.append(f"Лист «{self.sh.name}»: в таблице нет дат. " + ("Отчёт охватывает несколько месяцев: выгрузите его по месяцам или по дням."
                                      if self.cap.period else "Укажите дату документа: кнопка «Описание»."))
+        if self.guessed and not self.signed:
+            self.out.problems.append(f"Лист «{self.sh.name}»: не указано, кто кому должен. Суммы прочитаны как долги перед вами. Если должны вы, выберите для столбца «Мы должны».")
         if not self.out.records:
             self.out.problems.append(f"Лист «{self.sh.name}»: подходящих строк не найдено.")
 
@@ -726,8 +729,11 @@ class _Import:
                 self.add(f, self.num(f), self.cell(f))
         amt = next((v for f in ("amount", "close_balance", "balance_qty") if (v := parse_number(self.cell(f))) is not None), None)
         if len(self.out.records) == before and amt:
-            title = f"{self.cap.text} {self.sh.name}".lower()
-            owe = bool(re.search(r"кредитор|поставщик|мы должн", title)) and not re.search(r"дебитор|покупател|нам должн", title)
+            title = f"{self.cap.text} {self.sh.name} {self.name} {' '.join(self.m.headers)}".lower()
+            ours, theirs = re.search(r"кредитор|поставщик|мы должн|наш долг", title), re.search(r"дебитор|покупател|клиент|нам должн", title)
+            owe = bool(ours) and not theirs
+            self.guessed = self.guessed or bool(ours) == bool(theirs)
+            self.signed = self.signed or amt < 0
             self.add("payable" if (amt < 0) != owe else "receivable", abs(amt), self.cell("amount"))
         if len(self.out.records) == before:
             self.out.skipped += 1

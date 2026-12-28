@@ -28,7 +28,7 @@ from sqlalchemy import or_, select
 from audit.db.models import Business, Connection, Document, Record
 from audit.db.session import session_scope
 from audit.engine import taxonomy as tx
-from audit.engine.values import norm_name
+from audit.engine.values import base_unit, norm_name, plural
 
 D0 = Decimal(0)
 SALES_PRIORITY = ("iiko", "pos", "1c", "file", "paper")
@@ -502,12 +502,20 @@ class Ledger:
                     warnings=["Долги известны только общей суммой. Кто должен, видно в ведомости по этому счёту с контрагентами."])
 
         goods = self.latest_stock()
-        priced = [r for r in goods if r.amount is not None]
+        priced, by_price, prices = [r for r in goods if r.amount is not None], [], self.avg_price()
+        for r in goods:  # a list of quantities is valued at the average purchase price
+            if r.amount is None and r.qty is not None and (p := prices.get((norm_name(r.item), base_unit(r.unit)[0]))) is not None:
+                by_price.append((r, r.qty * base_unit(r.unit)[1] * p))
         if not goods and (acc := self.latest_accounts("stock")):
             goods = priced = acc
-        put("stock", "Остатки товара по учёту", total(priced), "Σ стоимости остатков на последнюю известную дату" + (f" ({max(r.date for r in goods):%d.%m.%Y})" if goods else ""), goods,
-            "partial" if len(priced) < len(goods) else "actual", warnings=[f"Стоимость есть только у {len(priced)} из {len(goods)} позиций."] if priced and len(priced) < len(goods) else
-            ["Источник прислал количество без стоимости."] if goods and not priced else [])
+        known, unknown = len(priced) + len(by_price), len(goods) - len(priced) - len(by_price)
+        v_priced, v_price = total(priced), sum((v for _, v in by_price), D0) if by_price else None
+        put("stock", "Остатки товара по учёту", None if v_priced is None and v_price is None else (v_priced or D0) + (v_price or D0), "Σ стоимости остатков на последнюю известную дату" + (f" ({max(r.date for r in goods):%d.%m.%Y})" if goods else ""), goods,
+            "partial" if unknown else "estimate" if by_price else "actual",
+            [part(t, v, rs) for t, v, rs in (("Стоимость из источника", v_priced, priced), ("Количество × средняя закупочная цена", v_price, [r for r, _ in by_price])) if rs] if by_price else None,
+            ([f"{plural(len(by_price), 'позиция оценена', 'позиции оценены', 'позиций оценены')} по средней закупочной цене: источник прислал только количество."] if by_price else [])
+            + ([f"Стоимость известна у {known} из {len(goods)} позиций."] if unknown and known else [])
+            + (["Источник прислал количество без стоимости, закупочных цен этих товаров тоже нет."] if goods and not known else []))
 
         ci, co, dep = self.of("cash_in"), self.of("cash_out"), self.of("cash_deposit")
         bi, bo = self.of("bank_in"), self.of("bank_out")
@@ -655,6 +663,17 @@ class Ledger:
         return out
 
     # ---------- reconciliation of sources ----------
+    def avg_price(self) -> dict[tuple[str, str | None], Decimal]:
+        """Weighted purchase price per base unit."""
+        acc: dict[tuple, list[Decimal]] = defaultdict(lambda: [D0, D0])
+        for r in self.of("purchase"):
+            if r.item and r.qty and r.qty > 0 and r.amount is not None:
+                u, k = base_unit(r.unit)
+                a = acc[(norm_name(r.item), u)]
+                a[0] += r.amount
+                a[1] += r.qty * k
+        return {k: a / q for k, (a, q) in acc.items() if q}
+
     def daily_by_source(self, kinds: tuple[str, ...] = ("sale",)) -> dict[date, dict[str, Decimal]]:
         out: dict[date, dict[str, Decimal]] = defaultdict(dict)
         g: dict[tuple[date, str], list[Row]] = defaultdict(list)
@@ -675,6 +694,7 @@ class Ledger:
         sale_days = {r.date for r in self.primary("sale") if not r.whole}
         cal = (ds[-1] - ds[0]).days + 1 if ds else 0
         return {"kinds": kinds, "from": ds[0] if ds else None, "to": ds[-1] if ds else None, "calendar_days": cal, "monthly_sums": sorted({month_key(r.date) for r in self.primary("sale") if r.whole}),
+                "monthly_costs": sorted({month_key(r.date) for k in ("expense", "payroll", "purchase") for r in self.primary(k) if r.whole}),
                 "sale_days": len(sale_days), "records": len(self.rows), "excluded_unconfirmed": self.excluded,
                 "missing": [k for k in ("sale", "expense", "payroll", "purchase", "stock_fact", "recipe", "writeoff", "refund",
                                         "cash_close", "bank_in", "shift", "receivable") if k not in kinds]}

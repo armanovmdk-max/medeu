@@ -73,6 +73,10 @@ def m(v: Decimal | float | int | None) -> str:
     return s[:-3] if s.endswith(".00") else s.replace(".", ",")
 
 
+def n1(v: Decimal | float) -> str:
+    return f"{v:.1f}".replace(".", ",")
+
+
 def term(label: str, rows: list[Row], sign: int = 1, fld: str = "amount", factor: Decimal | int = 1) -> dict[str, Any]:
     return {"label": label, "records": [r.id for r in rows], "sign": sign, "field": fld, "factor": str(factor)}
 
@@ -196,12 +200,12 @@ class Detectors:
                 continue
             share, avg = amt / own, rest / rest_sales
             if share > Decimal("0.02") and share > avg * self.t("employee_ratio"):
-                times = f"в {share / avg:.1f} раза больше" if avg else "у остальных таких операций нет"
+                times = f"в {n1(share / avg)} раза больше" if avg else "у остальных таких операций нет"
                 out.append(Draft(
                     rule, "suspicious", f"Необычно много операций «{what}»: {names[k]}",
-                    f"{what.capitalize()} составляют {share * 100:.1f}% от продаж сотрудника, у остальных в среднем {avg * 100:.1f}% ({times}). "
+                    f"{what.capitalize()} составляют {n1(share * 100)}% от продаж сотрудника, у остальных в среднем {n1(avg * 100)}% ({times}). "
                     f"Операций: {len(rs)}.",
-                    f"{m(amt)} ÷ {m(own)} × 100% = {share * 100:.1f}%; остальные {m(rest)} ÷ {m(rest_sales)} = {avg * 100:.1f}%",
+                    f"{m(amt)} ÷ {m(own)} × 100% = {n1(share * 100)}%; остальные {m(rest)} ÷ {m(rest_sales)} = {n1(avg * 100)}%",
                     amt, max((r.date for r in rs if r.date), default=None), [term(what, rs)], ids(rs), "high", 0.6,
                     alternatives, checks, extra={"employee": names[k], "signal": what}))
         return out
@@ -214,9 +218,9 @@ class Detectors:
         out, s, r = [], total(sales), total(rs)
         if s and r / s * 100 > self.t("refund_share_pct"):
             out.append(Draft(
-                "CSH-03", "suspicious", f"Возвраты {r / s * 100:.1f}% от выручки",
-                f"За период возвращено {m(r)} при продажах {m(s)}. Порог — {self.t('refund_share_pct')}%.",
-                f"{m(r)} ÷ {m(s)} × 100% = {r / s * 100:.1f}%", r, None, [term("возвраты", rs)], ids(rs), "mid", 0.7,
+                "CSH-03", "suspicious", f"Возвраты {n1(r / s * 100)}% от выручки",
+                f"За период возвращено {m(r)} при продажах {m(s)}. Порог — {m(self.t('refund_share_pct'))}%.",
+                f"{m(r)} ÷ {m(s)} × 100% = {n1(r / s * 100)}%", r, None, [term("возвраты", rs)], ids(rs), "mid", 0.7,
                 ["проблемы с качеством или ошибки заказа"], ["Сопоставить возвраты с заявлениями гостей и видеозаписью"]))
         out += self._employee_outliers("CSH-04", rs, "возвраты", 3, ["сотрудник оформляет возвраты за всю смену", "новый сотрудник ошибается при вводе"],
                                        ["Проверить чеки возврата и подписи гостей", "Сравнить время возвратов с записью камер"])
@@ -254,24 +258,13 @@ class Detectors:
             return self.skip("Скидки: в источниках нет данных о скидках.")
         out, s, d = [], total(sales), total(ds)
         if s and d / s * 100 > self.t("discount_share_pct"):
-            out.append(Draft("CSH-08", "suspicious", f"Скидки {d / s * 100:.1f}% от выручки",
-                             f"Предоставлено скидок на {m(d)}. Порог — {self.t('discount_share_pct')}%.", f"{m(d)} ÷ {m(s)} × 100% = {d / s * 100:.1f}%",
+            out.append(Draft("CSH-08", "suspicious", f"Скидки {n1(d / s * 100)}% от выручки",
+                             f"Предоставлено скидок на {m(d)}. Порог — {m(self.t('discount_share_pct'))}%.", f"{m(d)} ÷ {m(s)} × 100% = {n1(d / s * 100)}%",
                              d, None, [term("скидки", ds)], ids(ds), "mid", 0.7, ["маркетинговая акция"], ["Сверить скидки с условиями акций"]))
         return out + self._employee_outliers("CSH-09", ds, "скидки", 3, ["сотрудник обслуживает постоянных гостей"],
                                              ["Проверить карты гостей и основания скидок"])
 
     # ----------------------------------------------------------------- stock
-    def avg_price(self) -> dict[tuple[str, str | None], Decimal]:
-        """Weighted purchase price per base unit."""
-        acc: dict[tuple, list[Decimal]] = defaultdict(lambda: [D0, D0])
-        for r in self.led.of("purchase"):
-            if r.item and r.qty and r.qty > 0 and r.amount is not None:
-                u, k = base_unit(r.unit)
-                a = acc[(norm_name(r.item), u)]
-                a[0] += r.amount
-                a[1] += r.qty * k
-        return {k: a / q for k, (a, q) in acc.items() if q}
-
     def stock(self) -> list[Draft]:
         return self._inventory() + self._movement() + self._writeoffs()
 
@@ -290,7 +283,7 @@ class Detectors:
             if not self.led.of("stock_diff"):
                 self.skip("Склад: нет инвентаризаций, складские расхождения проверить нельзя.")
             return out + self._differences([])
-        prices = self.avg_price()
+        prices = self.led.avg_price()
         groups: dict[tuple, list[tuple[Row, Row, Decimal, Decimal, Decimal, Decimal]]] = defaultdict(list)
         for f, b in self._counted(book, fact):
             (u, kb), (_, kf) = base_unit(b.unit), base_unit(f.unit)
@@ -398,7 +391,7 @@ class Detectors:
         return [term(label, rs, sign, "qty", price * k) for k, rs in by(rows, lambda r: base_unit(r.unit)[1]).items()]
 
     def _movement(self) -> list[Draft]:
-        flow, prices = self._flow(), self.avg_price()
+        flow, prices = self._flow(), self.led.avg_price()
         if not flow:
             return self.skip("Склад: нужны две инвентаризации с разными датами, чтобы сверить движение товара.")
         in_recipes = {norm_name(r.item) for r in self.led.of("recipe")}
@@ -433,9 +426,9 @@ class Detectors:
         if w and p and w / p * 100 > self.t("writeoff_share_pct"):
             top = sorted(by(ws, lambda r: r.item or "не указано").items(), key=lambda kv: -(total(kv[1]) or 0))[:4]
             out.append(Draft(
-                "STK-03", "confirmed_loss", f"Списания {w / p * 100:.1f}% от закупок",
-                f"Списано на {m(w)} при закупках {m(p)}. Порог — {self.t('writeoff_share_pct')}%. Больше всего: "
-                + ", ".join(f"{k} ({m(total(v))})" for k, v in top) + ".", f"Σ актов списания = {m(w)}; {m(w)} ÷ {m(p)} = {w / p * 100:.1f}%",
+                "STK-03", "confirmed_loss", f"Списания {n1(w / p * 100)}% от закупок",
+                f"Списано на {m(w)} при закупках {m(p)}. Порог — {m(self.t('writeoff_share_pct'))}%. Больше всего: "
+                + ", ".join(f"{k} ({m(total(v))})" for k, v in top) + ".", f"Σ актов списания = {m(w)}; {m(w)} ÷ {m(p)} = {n1(w / p * 100)}%",
                 w, None, [term("списания", ws)], ids(ws), "high", 0.9, ["разовая порча оборудования или отключение электричества"],
                 ["Проверить причины и подписи в актах списания"], extra={"norm": str(p * self.t("writeoff_share_pct") / 100)}))
         blank = [r for r in ws if not (r.text or "").split("|")[0].strip() or (r.text or "").count("|") >= 2]
@@ -450,7 +443,7 @@ class Detectors:
         return by([r for r in self.led.of("recipe") if r.parent_item and r.item], lambda r: norm_name(r.parent_item))
 
     def dish_cost(self) -> dict[str, tuple[Decimal | None, list[str]]]:
-        prices, out = self.avg_price(), {}
+        prices, out = self.led.avg_price(), {}
         for dish, rs in self.recipes().items():
             c, missing = D0, []
             for r in rs:
@@ -527,15 +520,15 @@ class Detectors:
             over = d["cost"] - d["revenue"] * self.t("foodcost_pct") / 100
             out.append(Draft(
                 "FDC-03", "deviation", f"«{d['name']}»: себестоимость {d['share']:.0f}% от цены" + (" — продаётся в убыток" if loss else ""),
-                f"Продано {m(d['qty'])} порций на {m(d['revenue'])}, себестоимость {m(d['cost'])}. Цель — не выше {self.t('foodcost_pct')}%.",
-                f"{m(d['cost'])} − {m(d['revenue'])} × {self.t('foodcost_pct')}% = {m(over)} (основа: {d['basis']})", over, None,
+                f"Продано {m(d['qty'])} порций на {m(d['revenue'])}, себестоимость {m(d['cost'])}. Цель — не выше {m(self.t('foodcost_pct'))}%.",
+                f"{m(d['cost'])} − {m(d['revenue'])} × {m(self.t('foodcost_pct'))}% = {m(over)} (основа: {d['basis']})", over, None,
                 [*d["terms"], term("выручка × целевая доля", d["rows"], -1, "amount", self.t("foodcost_pct") / 100)],
                 ids(d["rows"], limit=100), "high" if loss else "mid", 0.75, ["блюдо специально продаётся с низкой наценкой", "устаревшая техкарта"],
                 ["Проверить техкарту и цену продажи"]))
         return out
 
     def _overuse(self, rec: dict[str, list[Row]], sales: list[Row]) -> list[Draft]:
-        flow, prices = self._flow(), self.avg_price()
+        flow, prices = self._flow(), self.led.avg_price()
         if not flow:
             return self.skip("Перерасход: нужны две инвентаризации, чтобы посчитать фактический расход продуктов.")
         if not all(self._sales_known(a, b) for a, b in {(f["d1"], f["d2"]) for f in flow.values()}):
@@ -639,7 +632,7 @@ class Detectors:
             last = price[rs[-1].id]
             out.append(Draft(
                 "PUR-02", "deviation", f"Рост цены «{rs[0].item}»: с {m(base.quantize(Decimal('0.01')))} до {m(last.quantize(Decimal('0.01')))} за {u or 'ед.'}",
-                f"Цена выше начальной более чем на {self.t('price_growth_pct')}% в {plural(len(up), 'поставке', 'поставках', 'поставках')}. Поставщики: "
+                f"Цена выше начальной более чем на {m(self.t('price_growth_pct'))}% в {plural(len(up), 'поставке', 'поставках', 'поставках')}. Поставщики: "
                 + ", ".join(sorted({r.counterparty or 'не указан' for r in up})[:3]) + ".",
                 f"Σ (сумма − количество × {m(base)}) по {len(up)} поставкам = {m(over)}", over, up[0].date,
                 [term("закупки по новой цене", up)] + [term("по начальной цене", x, -1, "qty", base * k) for k, x in by(up, lambda r: base_unit(r.unit)[1]).items()],
@@ -746,7 +739,7 @@ class Detectors:
             days = {r.date for r in top}
             amt = total(top)
             out.append(Draft("HRA-05", "suspicious", f"«{top[0].item}» чаще других: {top[0].employee}", f"{plural(len(top), 'раз', 'раза', 'раз')} за {plural(len(days), 'день', 'дня', 'дней')}, у остальных в среднем {m(usual.quantize(Decimal('0.1')))} на человека.",
-                             f"{len(top)} ÷ {m(usual.quantize(Decimal('0.1')))} = {len(top) / float(usual or 1):.1f} раза" + (f"; Σ сумм = {m(amt)}" if amt else ""), abs(amt) if amt else None, min(days),
+                             f"{len(top)} ÷ {m(usual.quantize(Decimal('0.1')))} = {n1(len(top) / float(usual or 1))} раза" + (f"; Σ сумм = {m(amt)}" if amt else ""), abs(amt) if amt else None, min(days),
                              [term("суммы действий", [r for r in top if r.amount is not None], 1 if amt > 0 else -1)] if amt else [], ids(top), "high", 0.6,
                              ["у сотрудника больше смен или обязанности администратора", "под этой учётной записью работают несколько человек"],
                              ["Сравнить число действий с числом смен", "Проверить причины отмен по чекам", "Уточнить, кто знает пароль этой учётной записи"], extra={"employee": top[0].employee, "signal": what}))
@@ -796,7 +789,7 @@ class Detectors:
             lr = [r for r in rows if r.date in set(low)]
             out.append(Draft("SAL-02", "suspicious", f"Необычно низкая выручка: {len(low)} дн.",
                              "; ".join(f"{d:%d.%m} — {m(day[d])} при обычных {m(median(week[d.weekday()]))}" for d in low[:6]) + ".",
-                             f"выручка дня < {self.t('low_day_ratio')} × медиана того же дня недели", None, low[0], [], ids(lr, limit=200), "mid", 0.55,
+                             f"выручка дня < {m(self.t('low_day_ratio'))} × медиана того же дня недели", None, low[0], [], ids(lr, limit=200), "mid", 0.55,
                              ["погода, праздник, ремонт", "часть чеков не выгружена"], ["Сравнить с Z-отчётом и посещаемостью за эти дни"]))
         return out + self._trend(rows + whole)
 

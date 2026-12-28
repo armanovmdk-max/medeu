@@ -137,6 +137,18 @@ def test_month_first_dates_and_percent_columns():
     assert pick(r, "kind", "amount", "payment") == [("sale", 9000, "cash"), ("discount", 1000, "cash"), ("sale", 5000, "transfer")]
 
 
+@pytest.mark.parametrize("name, rows, kinds, asks", [
+    ("долги", [["Покупатель", "Долг"], ["ТОО Альфа", "120000"], ["ИП Бета", "45000"]], [("receivable", 120000), ("receivable", 45000)], False),
+    ("Лист1", [["Поставщик", "Задолженность"], ["ТОО Альфа", "120000"]], [("payable", 120000)], False),
+    ("кто", [["Контрагент", "Долг", "Срок оплаты"], ["ТОО Альфа", "120000", "01.03.2025"]], [("receivable", 120000)], True),
+    ("сальдо", [["Контрагент", "Сумма долга"], ["ТОО Альфа", 120000], ["ИП Бета", -3000]], [("receivable", 120000), ("payable", 3000)], False),
+    ("Продажи", [["Дата", "Товар", "Долг", "Сумма"], ["01.03.2025", "Чай", 0, 300]], [("sale", 300)], False),
+])
+def test_short_lists_of_debts(name, rows, kinds, asks):
+    r = read(rows, name, on=date(2025, 3, 31))[1]
+    assert pick(r, "kind", "amount") == kinds and any("кто кому должен" in p for p in r.problems) == asks
+
+
 def test_ambiguous_weight_is_settled_by_the_money():
     _, r = read([["Дата", "Поставщик", "Товар", "Кол-во", "Ед.", "Цена", "Сумма"], ["01.03.2025", "А", "Мясо", "1.250", "кг", "3000", "3750"], ["01.03.2025", "А", "Салфетки", "1.250", "шт", "2", "2500"], [None, None, "Стаканы", "10.000", "шт", "5", "50"]])
     assert [x["qty"] for x in r.records] == [D("1.25"), 1250, 10] and r.records[2]["counterparty"] == "А"
@@ -185,7 +197,7 @@ class Shop:
         opex = s(sum(v) for v in self.costs.values())
         return {"revenue": rev - ref, "refunds": ref, "cogs": cogs, "gross_profit": rev - ref - cogs, "opex": opex, "payroll": s(self.costs["Зарплата"]), "rent": s(self.costs["Аренда"]), "utilities": s(self.costs["Электроэнергия"]),
                 "fixed": s(self.costs["Аренда"]) + s(self.costs["Зарплата"]), "variable": s(self.costs["Электроэнергия"]) + s(self.costs["Реклама"]),
-                "purchases": s(q * self.GOODS[g] for _, g, q in self.buys), "net_profit": rev - ref - cogs - opex}
+                "purchases": s(q * self.GOODS[g] for _, g, q in self.buys), "stock": s(q * self.GOODS[g] for g, q in self.book.items()), "net_profit": rev - ref - cogs - opex}
 
     # files
     def files(self):
@@ -222,6 +234,7 @@ async def test_ledger_agrees_with_the_business(system, biz, seed):
     led = ledger.load(ledger.Scope(biz))
     assert led.excluded == 0, "every row of these files is readable"
     got = led.metrics()
+    assert got["stock"].status == "estimate" and "оценены по средней закупочной цене" in got["stock"].warnings[0]  # 1C printed quantities only
     truth = shop.truth()
     assert {k: got[k].value for k in truth} == {k: v.quantize(D("0.01")) for k, v in truth.items()}
     assert got["net_profit"].status == "actual"

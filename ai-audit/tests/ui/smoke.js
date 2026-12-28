@@ -83,6 +83,8 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await p.locator('.recs tbody tr', { hasText: '1 234' }).first().click(); await dlg().getByText('История изменений: 1').waitFor(); step('правка сохранена с историей'); await p.keyboard.press('Escape');
   await btn('Проверить оригинал').click(); await p.locator('.toast.good').last().waitFor(); step('оригинал не изменён');
   await go('documents'); await p.locator('.drop input[multiple]').setInputFiles([path.join(dir, 'касса.csv')]); await p.locator('tr', { hasText: 'касса.csv' }).getByText('Завершено').waitFor();
+  await go('documents'); await p.locator('.drop input[multiple]').setInputFiles([path.join(dir, 'долги.csv')]); await p.locator('tr', { hasText: 'долги.csv' }).getByText('Требуется проверка').waitFor(); await p.locator('tr', { hasText: 'долги.csv' }).click();
+  await btn('Описание').click(); await field('Дата документа').fill('2026-03-31'); await btn('Сохранить', dlg()).click(); await p.locator('.recs td', { hasText: '31.03.2026' }).first().waitFor(); step('таблице без дат задана одна дата');
   await go('dashboard'); await p.locator('.tile', { hasText: 'Денежный поток' }).getByText('неполные данные').waitFor(); step('показатели открываются и при неполных данных');
 
   // paper journal
