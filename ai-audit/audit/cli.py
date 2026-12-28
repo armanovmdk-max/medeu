@@ -16,7 +16,7 @@ import webbrowser
 
 from sqlalchemy import select
 
-from audit.core import backup, security
+from audit.core import backup, security, single
 from audit.core.config import get_settings
 from audit.db import session
 from audit.db.models import User
@@ -27,33 +27,48 @@ def _db() -> None:
     session.create_schema()
 
 
-def serve(_: argparse.Namespace, port: int | None = None) -> int:
+def _url(port: int) -> str:
+    host = get_settings().host
+    host = {"0.0.0.0": "127.0.0.1", "localhost": "127.0.0.1", "::": "::1"}.get(host, host)
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
+def _run(port: int) -> int:
     import uvicorn
 
     s = get_settings()
-    port = port or s.port
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.cookie_secure:
         print("Внимание: сервер открыт для сети без HTTPS. Поставьте перед ним HTTPS-прокси и включите AUDIT_COOKIE_SECURE=true.")
-    print(f"AI Audit Command Center: http://{s.host}:{port}")
+    single.set_address(_url(port))
+    print(f"AI Audit Command Center: {_url(port)}")
     uvicorn.run("audit.api.app:create_app", factory=True, host=s.host, port=port, log_level="warning", access_log=False, timeout_graceful_shutdown=5, server_header=False, proxy_headers=False)
     return 0
 
 
-def _ours(url: str) -> bool:
-    """Does our program answer at this address?"""
+def serve(_: argparse.Namespace) -> int:
+    lock = single.acquire(wait=5)  # the previous server may still be closing
+    if lock is None:
+        print(f"Программа с этими данными уже работает: {single.address()}")
+        return 1
+    with lock:
+        return _run(get_settings().port)
+
+
+def _answers(url: str) -> bool:
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{url}/api/health", timeout=3) as r:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{url}/api/health", timeout=5) as r:
             return json.load(r).get("app") == "ai-audit"
     except (OSError, ValueError, AttributeError):
         return False
 
 
 def _free(port: int) -> bool:
-    with socket.socket() as x:
-        if os.name != "nt":  # there the option would allow a port that is in use
+    host = get_settings().host
+    with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as x:
+        if os.name != "nt":  # on Windows the option would allow a port that is in use
             x.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
-            x.bind(("127.0.0.1", port))
+            x.bind((host, port))
         except OSError:
             return False
     return True
@@ -61,31 +76,37 @@ def _free(port: int) -> bool:
 
 def start(a: argparse.Namespace) -> int:
     """For a double click: open the running program or start it, then show it in the browser."""
-    first = get_settings().port
-    ports = range(first, first + 10)
-    busy = [p for p in ports if not _free(p)]
-    show = (lambda url: None) if a.no_browser else webbrowser.open
-    for p in busy:
-        if _ours(url := f"http://127.0.0.1:{p}"):
-            print(f"Программа уже работает: {url}")
-            show(url)
-            return 0
-    port = next((p for p in ports if p not in busy), None)
-    if port is None:
-        print(f"Порты {first}–{first + 9} заняты другими программами. Задайте другой AUDIT_PORT в файле .env.")
-        return 1
-    url = f"http://127.0.0.1:{port}"
+    def show(url: str) -> None:
+        if not a.no_browser:
+            webbrowser.open(url)
 
-    def wait() -> None:
-        for _ in range(240):
-            if _ours(url):
-                print("Готово. Не закрывайте это окно, пока работаете. Чтобы остановить программу, закройте его.", flush=True)
+    lock = single.acquire()
+    if lock is None:
+        for _ in range(240):  # it may have been started a second ago
+            if (url := single.address()) and _answers(url):
+                print(f"Программа уже работает: {url}")
                 show(url)
-                return
+                return 0
             time.sleep(0.25)
+        print("Программа уже запущена, но не отвечает. Закройте её окно и запустите снова.")
+        return 1
+    with lock:
+        first = get_settings().port
+        port = next((p for p in range(first, first + 10) if _free(p)), None)
+        if port is None:
+            print(f"Порты {first}–{first + 9} заняты другими программами. Задайте другой AUDIT_PORT в файле .env.")
+            return 1
 
-    threading.Thread(target=wait, daemon=True).start()
-    return serve(a, port)
+        def ready() -> None:
+            for _ in range(240):
+                if _answers(_url(port)):
+                    print("Готово. Не закрывайте это окно, пока работаете. Чтобы остановить программу, закройте его.", flush=True)
+                    show(_url(port))
+                    return
+                time.sleep(0.25)
+
+        threading.Thread(target=ready, daemon=True).start()
+        return _run(port)
 
 
 def create_user(a: argparse.Namespace) -> int:

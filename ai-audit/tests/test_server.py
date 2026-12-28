@@ -78,28 +78,31 @@ def _quiet(fn, *a):
 
 
 def test_double_click_starts_once(tmp_path):
-    """`start` opens the running program, and takes the next port when another program holds the usual one."""
+    """Two quick clicks start one program on the next free port; a slow one is waited for, never started twice."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AUDIT_", "ANTHROPIC_"))} | {"AUDIT_DATA_DIR": str(tmp_path / "data"), "AUDIT_BACKUP_HOURS": "0", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    logs = [tmp_path / f"{i}.txt" for i in range(2)]
+    text = [""] * 2
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
         other.listen()
-        port = other.getsockname()[1]
+        env["AUDIT_PORT"] = str(other.getsockname()[1])
         cmd = [sys.executable, "-m", "audit", "start", "--no-browser"]
-        env["AUDIT_PORT"] = str(port)
-        with (tmp_path / "out.txt").open("wb") as log:
-            p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log)
+        with logs[0].open("wb") as a, logs[1].open("wb") as b:
+            both = [subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=f, stderr=f) for f in (a, b)]
             try:
-                out = ""
-                for _ in range(300):
-                    out = (tmp_path / "out.txt").read_text(encoding="utf-8")
-                    if "Готово" in out or p.poll() is not None:
+                for _ in range(900):
+                    text = [x.read_text(encoding="utf-8") for x in logs]
+                    if any("Готово" in t for t in text) and any(p.poll() is not None for p in both):
                         break
                     time.sleep(0.1)
-                assert "Готово" in out, out
-                url = re.search(r"http://127\.0\.0\.1:(\d+)", out)
-                assert int(url[1]) > port and httpx.get(f"{url[0]}/api/health", trust_env=False).json()["app"] == "ai-audit"
-                again = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
-                assert again.returncode == 0 and f"уже работает: {url[0]}" in again.stdout
+                main = 0 if "Готово" in text[0] else 1
+                assert both[main].poll() is None and both[1 - main].poll() == 0, text
+                url = re.search(r"http://127\.0\.0\.1:(\d+)", text[main])
+                assert int(url[1]) > int(env["AUDIT_PORT"]) and f"уже работает: {url[0]}" in text[1 - main]
+                assert httpx.get(f"{url[0]}/api/health", trust_env=False).json()["app"] == "ai-audit"
+                third = subprocess.run([*cmd[:3], "serve"], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                assert third.returncode == 1 and url[0] in third.stdout
             finally:
-                p.terminate()
-                p.wait(20)
+                for p in both:
+                    p.kill()
+                    p.wait(20)
