@@ -111,3 +111,19 @@ def test_double_click_starts_once(tmp_path):
                 for p in both:
                     p.kill()
                     p.wait(20)
+
+
+def test_another_program_on_the_port_is_not_ours():
+    """An answer that is not HTTP must not stop the wait for our server: the browser would never open."""
+    from audit.cli import _answers
+
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        def echo() -> None:
+            conn, _ = other.accept()
+            with conn:
+                conn.sendall(conn.recv(4096))
+
+        t = threading.Thread(target=echo, daemon=True)
+        t.start()
+        assert _answers(f"http://127.0.0.1:{other.getsockname()[1]}") is False
+        t.join(5)

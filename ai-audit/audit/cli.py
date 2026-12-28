@@ -13,6 +13,7 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from http.client import HTTPException
 
 from sqlalchemy import select
 
@@ -58,7 +59,7 @@ def _answers(url: str) -> bool:
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{url}/api/health", timeout=5) as r:
             return json.load(r).get("app") == "ai-audit"
-    except (OSError, ValueError, AttributeError):
+    except (OSError, HTTPException, ValueError, AttributeError):  # nobody, or another program
         return False
 
 
