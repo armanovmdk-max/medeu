@@ -189,7 +189,12 @@ def _limits(led: Ledger, tasks: dict, docs: list[dict], waiting: dict, head: dic
     unread = [d["name"] for d in docs if d["status"] in ("error", "waiting_ai", "queued", "processing")]
     if unread:
         out.append(f"Не прочитаны документы ({len(unread)}): " + ", ".join(f"«{n}»" for n in unread[:6]) + ("…" if len(unread) > 6 else "") + ".")
-    same = {(o["document_id"], o["same_as"]) for o in led.overlaps}
+    same = {(o["document_id"], o["same_as"]) for o in led.overlaps if o["same_as"]}
+    months: dict[str, set[str]] = {}
+    for o in led.overlaps:
+        if not o["same_as"]:
+            months.setdefault(tx.KINDS[o["kind"]].lower(), set()).add(o["period"])
+    out += [f"Суммы за месяц целиком не сложены с подробными записями ({k}): " + ", ".join(month_name(x) for x in sorted(v)) + "." for k, v in months.items()]
     if same:
         out.append(f"Повторяющиеся выгрузки не посчитаны дважды: {plural(len(same), 'пара документов', 'пары документов', 'пар документов')}.")
     for t in tasks.values():

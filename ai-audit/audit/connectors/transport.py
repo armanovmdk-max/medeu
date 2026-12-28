@@ -36,6 +36,10 @@ class ConnectorError(RuntimeError):
     pass
 
 
+class NoData(ConnectorError):
+    """The section can be read, but this period is empty: other periods may still have data."""
+
+
 def check_address(base_url: str, resolve: bool = True) -> str:
     """Validate the address of the server; returns it without a trailing slash."""
     u = urlsplit(base_url.strip())

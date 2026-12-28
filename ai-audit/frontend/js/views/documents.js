@@ -32,14 +32,14 @@ export function report(res) {
   if (res.rejected.length) dialog('Не загружены', h('ul', { class: 'plain' }, res.rejected.map((x) => h('li', null, h('b', null, x.name), h('p', null, x.error), x.document_id && h('a', { href: link('document', x.document_id) }, 'Открыть загруженный раньше')))));
 }
 export function uploadDialog(biz, done, extra = {}) {
-  const src = select(entries(state.dict.sources, 'Определить автоматически'), ''), type = select(entries(state.dict.doc_types, 'Определить автоматически'), ''), branch = h('input', { maxLength: 120, placeholder: 'Например: Зал на Абая' }), year = h('input', { type: 'number', min: 1990, max: 2100, placeholder: String(new Date().getFullYear()) });
+  const src = select(entries(state.dict.sources, 'Определить автоматически'), ''), type = select(entries(state.dict.doc_types, 'Определить автоматически'), ''), branch = h('input', { maxLength: 120, placeholder: 'Например: Зал на Абая' }), year = h('input', { type: 'number', min: 1990, max: 2100, placeholder: String(new Date().getFullYear()) }), on = h('input', { type: 'date' });
   const state_ = h('p', { class: 'mute', role: 'status' });
   const zone = dropzone(async (files) => {
     zone.classList.add('busy');
-    const res = await send(biz, files, { source: src.value, doc_type: type.value, branch: branch.value.trim(), year_hint: year.value, ...extra }, (i, n, name) => { state_.textContent = name ? `Отправка ${i + 1} из ${n}: ${name}` : ''; });
+    const res = await send(biz, files, { source: src.value, doc_type: type.value, branch: branch.value.trim(), year_hint: year.value, doc_date: on.value, ...extra }, (i, n, name) => { state_.textContent = name ? `Отправка ${i + 1} из ${n}: ${name}` : ''; });
     zone.classList.remove('busy'); d.close(); report(res); await done?.();
   });
-  const d = dialog('Загрузить документы', [zone, state_, h('details', null, h('summary', null, 'Уточнить источник и тип'), h('div', { class: 'two' }, field('Источник', src), field('Тип документа', type), field('Подразделение', branch), field('Год записей', year, 'Если в документе год не указан')))], { wide: true });
+  const d = dialog('Загрузить документы', [zone, state_, h('details', null, h('summary', null, 'Уточнить источник и тип'), h('div', { class: 'two' }, field('Источник', src), field('Тип документа', type), field('Подразделение', branch), field('Год записей', year, 'Если в документе год не указан'), field('Дата документа', on, 'Если в таблице нет дат: остатки, долги')))], { wide: true });
 }
 
 export default async function documents({ signal, biz }) {

@@ -33,6 +33,8 @@ def test_every_section_and_button(tmp_path):
     files.mkdir()
     rows = ["Дата;Товар;Количество;Цена;Сумма", *(f"{d:02d}.10.2026;Чай;{d};300;{d * 300}" for d in range(1, 21))]
     (files / "продажи.csv").write_text("\n".join(rows), encoding="cp1251")
+    (files / "долги.csv").write_text("Покупатель;Долг\nТОО Альфа;120000\nИП Бета;45000\n", encoding="utf-8")
+    (files / "касса.csv").write_text("Дата;Приход;Расход\n" + "\n".join(f"{d:02d}.10.2026;{d * 1000};{d * 300}" for d in range(1, 21)), encoding="utf-8")
     for n in (1, 2):
         im = Image.new("RGB", (900, 1200), "#f4efe0")
         d = ImageDraw.Draw(im)

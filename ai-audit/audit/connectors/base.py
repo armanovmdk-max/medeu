@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ class Pull:
     raw: bytes
     ext: str
     records: list[dict[str, Any]] = field(default_factory=list)
+    at: date | None = None  # balances: the complete state of the system on this day
 
 
 class Connector(ABC):
@@ -40,6 +42,9 @@ class Connector(ABC):
 
 
 def num(v: Any) -> Decimal | None:
+    """Systems write numbers with a decimal point: "1.250" is one and a quarter here, never 1250."""
+    if isinstance(v, str) and re.fullmatch(r"-?\d+(\.\d+)?", v.strip()):
+        return Decimal(v.strip())
     return parse_number(v)
 
 

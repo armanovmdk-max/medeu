@@ -81,7 +81,7 @@ def user_text(kind: str, year: int | None, hint: str, n_images: int, landscape: 
     return " ".join(parts)
 
 
-def to_records(page: OcrPage, *, year_hint: int | None, source: str) -> list[dict[str, Any]]:
+def to_records(page: OcrPage, *, year_hint: int | None, source: str, on: date | None = None) -> list[dict[str, Any]]:
     """Every doubt becomes a flag; flagged rows wait for a person."""
     out = []
     today = date.today() + timedelta(days=1)
@@ -93,6 +93,9 @@ def to_records(page: OcrPage, *, year_hint: int | None, source: str) -> list[dic
         written = parse_date(r.date_raw, d.year if d else year_hint) if r.date_raw else None
         if d and written and written != d:
             flags.append("bad_date")
+        if d is None and on and not r.date_raw:
+            d = on
+            flags.append("date_inferred")
         if r.date_inferred:
             flags.append("date_inferred")
         if d is None and r.kind not in tx.UNDATED_KINDS:

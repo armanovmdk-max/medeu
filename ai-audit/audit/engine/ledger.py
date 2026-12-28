@@ -5,6 +5,10 @@ Rules
 * one operation often exists in several sources (iiko, 1C, notebook). For each
   day (sales) or month (costs) ONE primary source is used; the others serve for
   reconciliation. Nothing is counted twice;
+* a report "for the whole month" (flag period_sum) is used only where there are no
+  detailed records: it is the same money written once more;
+* a cash book without separate sales is the only trace of revenue: money put into the
+  desk is shown as an estimate, never mixed with real sales of the same month;
 * a missing value is None, never 0;
 * profit is stated only for months that have both revenue and costs;
 * every number keeps the ids of the records it was made of.
@@ -14,17 +18,17 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import or_, select
 
-from audit.db.models import Business, Document, Record
+from audit.db.models import Business, Connection, Document, Record
 from audit.db.session import session_scope
 from audit.engine import taxonomy as tx
-from audit.engine.values import norm_name
+from audit.engine.values import base_unit, norm_name, plural
 
 D0 = Decimal(0)
 SALES_PRIORITY = ("iiko", "pos", "1c", "file", "paper")
@@ -66,6 +70,11 @@ class Row:
     status: str
     manual: bool
 
+    @property
+    def whole(self) -> bool:
+        """The sum of a whole month, not one operation."""
+        return "period_sum" in self.flags
+
 
 @dataclass(frozen=True)
 class Scope:
@@ -78,6 +87,16 @@ class Scope:
     category: str | None = None
     supplier: str | None = None
     employee: str | None = None
+
+
+_BALANCE_KINDS = {"note", "recipe", "action", "stock_book", "stock_fact", "stock_diff", "receivable", "payable", "acc_debit", "acc_credit", "acc_end"}
+
+
+def by_month(rows: Iterable[Any]) -> dict[str, list[Any]]:
+    g: dict[str, list[Any]] = defaultdict(list)
+    for r in rows:
+        g[month_key(r.date)].append(r)
+    return g
 
 
 def money(v: Decimal | None) -> Decimal | None:
@@ -135,11 +154,12 @@ class Metric:
 
 
 class Ledger:
-    def __init__(self, rows: list[Row], profile: dict[str, Any] | None = None, excluded: int = 0):
+    def __init__(self, rows: list[Row], profile: dict[str, Any] | None = None, excluded: int = 0, snapshots: dict[int, bool] | None = None):
         self.rows = rows
         self.by_id = {r.id: r for r in rows}
         self.profile = profile or {}
         self.excluded = excluded  # unconfirmed rows left out
+        self.snapshots = snapshots or {}  # documents with balances of a whole system: is it the last one
         self._kinds: dict[str, list[Row]] = defaultdict(list)
         for r in rows:
             self._kinds[r.kind].append(r)
@@ -148,6 +168,8 @@ class Ledger:
         self.cost_priority = tuple(self.profile.get("cost_priority") or COST_PRIORITY)
         self.overlaps: list[dict[str, Any]] = []
         self._cache: dict[str, list[Row]] = {}
+        self._desk: list[Row] | None = None
+        self.from_desk: set[str] = set()  # months where revenue is known from the cash book only
 
     # ---------- selection ----------
     def of(self, *kinds: str) -> list[Row]:
@@ -203,29 +225,120 @@ class Ledger:
                     self.overlaps.append(note)
         return [r for _, rs in kept for r in rs]
 
+    def only(self, source: str) -> Ledger:
+        """The same data as one source sees it."""
+        return Ledger([r for r in self.rows if r.source == source], self.profile, snapshots=self.snapshots)
+
     def primary(self, group: str) -> list[Row]:
         """Rows of one group from the primary source of each period."""
         if group in self._cache:
             return self._cache[group]
         if group in ("sale", "refund", "void", "discount"):
-            rows = self._pick(self.of(group), self.sales_priority, lambda d: d)
-        elif group == "payroll":
-            rows = self._pick(self.of("payroll") + [r for r in self.of("expense") if r.category == "salary"],
-                              self.cost_priority, month_key)
-        elif group == "purchase":
-            rows = self._pick(self.of("purchase") + [r for r in self.of("expense") if r.category == "purchases"],
-                              self.cost_priority, month_key)
-        elif group == "expense":
-            rows = self._pick([r for r in self.of("expense") if r.category not in ("salary", "purchases")],
-                              self.cost_priority, month_key)
+            rows = self._sales(group)
         else:
-            rows = self._pick(self.of(group), self.cost_priority, month_key)
+            rows = self.of(group)
+            if group == "payroll":
+                rows = rows + [r for r in self.of("expense") + self._desk_costs() if r.category == "salary"]
+            elif group == "purchase":
+                rows = rows + [r for r in self.of("expense") + self._desk_costs() if r.category == "purchases"]
+            elif group == "expense":
+                rows = [r for r in rows + self._desk_costs() if r.category not in ("salary", "purchases")]
+            rows = self._costs(group, rows)
         self._cache[group] = rows
         return rows
 
+    def _costs(self, group: str, rows: list[Row]) -> list[Row]:
+        """Detailed records first; a monthly sheet adds only the lines that are not written anywhere else."""
+        out = self._pick([r for r in rows if not r.whole], self.cost_priority, month_key)
+        def line(r: Row) -> tuple:
+            return month_key(r.date), r.category if group == "expense" else None
+
+        have: dict[Any, Decimal] = defaultdict(lambda: D0)
+        places: dict[Any, set[str | None]] = defaultdict(set)
+        for r in out:
+            have[line(r)] += r.amount
+            places[line(r)].add(r.branch)
+        lines: dict[Any, list[Row]] = defaultdict(list)
+        for r in rows:
+            if not r.whole or not r.date or r.amount is None:
+                continue
+            if (k := line(r)) in have and (r.branch is None or None in places[k] or r.branch in places[k]):
+                self._note(k[0], r, have[k])
+            else:  # "other" costs of two sheets are the same money only when they have the same name
+                lines[(*k, norm_name((r.item or r.text or "").split(" · ")[0]) if r.category in (None, "other_out", "unclassified_out") else None)].append(r)
+        for rs in lines.values():
+            out += self._one_summary(rs, self.cost_priority)
+        return out
+
+    def _sales(self, group: str) -> list[Row]:
+        daily = self._pick([r for r in self.of(group) if not r.whole], self.sales_priority, lambda d: d)
+        whole = by_month([r for r in self.of(group) if r.whole and r.date and r.amount is not None])
+        days = by_month(daily)
+        for k, rs in whole.items():
+            rs = self._one_summary(rs)
+            have, stated = total(days.get(k, [])), total(rs) or D0
+            if have is not None and (len({r.date for r in days[k]}) >= 20 or have >= stated * Decimal("0.9")):
+                self._note(k, rs[0], have, stated)
+                continue
+            if have is not None:  # only a few days of this month are recorded: the monthly report is more complete
+                self._note(k, days[k][0], stated, have)
+            days[k] = rs
+        rows = [r for k in sorted(days) for r in days[k]]
+        if group == "sale":
+            known = set(days)
+            desk = [r for r in self.of("cash_in") if r.date and r.amount is not None and month_key(r.date) not in known]
+            self.from_desk = {month_key(r.date) for r in desk}
+            rows += self._pick(desk, self.sales_priority, lambda d: d)
+        return rows
+
+    def _one_summary(self, rows: list[Row], priority: tuple[str, ...] | None = None) -> list[Row]:
+        """Several reports about one month repeat each other: the most detailed one of the best source is used."""
+        docs: dict[Any, list[Row]] = defaultdict(list)
+        for r in rows:
+            docs[(r.document_id, r.branch)].append(r)
+        rank = {s: i for i, s in enumerate(priority or self.sales_priority)}
+        out: dict[Any, list[Row]] = {}
+        for (_, br), rs in sorted(docs.items(), key=lambda kv: (rank.get(kv[1][0].source, 99), -len(kv[1]), str(kv[0]))):
+            if br not in out and not (None in out or (br is None and out)):
+                out[br] = rs
+            else:
+                self._note(month_key(rs[0].date), rs[0], total(next(iter(out.values()))) or D0, total(rs) or D0)
+        return [r for rs in out.values() for r in rs]
+
+    def _note(self, month: str, r: Row, used: Decimal, stated: Decimal | None = None) -> None:
+        note = {"period": month, "document_id": r.document_id, "same_as": None, "amount": r.amount if stated is None else stated, "used": used, "kind": r.kind, "category": r.category}
+        if note not in self.overlaps:
+            self.overlaps.append(note)
+
+    def _desk_costs(self) -> list[Row]:
+        """Money taken from the desk in months where no costs are recorded at all."""
+        if self._desk is None:
+            known = {month_key(r.date) for r in self.of("expense", "payroll", "purchase") if r.date}
+            self._desk = [replace(r, category=tx.classify_expense(r.category, r.text, r.item, r.counterparty) or "unclassified_out")
+                          for r in self.of("cash_out") if r.date and r.amount is not None and month_key(r.date) not in known]
+        return self._desk
+
+    def sold_items(self) -> list[Row]:
+        """Sales by goods. The primary source of revenue often has only daily sums: then another source tells what was sold."""
+        if "items" not in self._cache:
+            out: list[Row] = []
+            good = by_month([r for r in self.primary("sale") if r.item and r.qty is not None])
+            spare = by_month([r for r in self.of("sale") if r.item and r.qty is not None and r.date and r.amount is not None])
+            for k in sorted(set(good) | set(spare)):
+                if k in good:
+                    out += good[k]
+                    continue
+                rs = [r for r in spare[k] if not r.whole]
+                out += self._pick(rs, self.sales_priority, lambda d: d) if rs else self._one_summary(spare[k])
+            self._cache["items"] = out
+        return self._cache["items"]
+
     @property
     def days(self) -> list[date]:
-        return sorted({r.date for r in self.rows if r.date and r.kind not in ("note", "recipe")})
+        """Days with operations. The day of a balance is not one of them, a monthly sum covers its month."""
+        ops = {r.date for r in self.rows if r.date and r.kind not in _BALANCE_KINDS}
+        ops |= {r.date.replace(day=1) for r in self.rows if r.date and r.whole and r.kind not in _BALANCE_KINDS}
+        return sorted(ops or {r.date for r in self.rows if r.date and r.kind not in ("note", "recipe") and r.document_id not in self.snapshots})
 
     # ---------- stock value ----------
     def stock_value(self) -> tuple[tuple[date, Decimal] | None, tuple[date, Decimal] | None]:
@@ -237,9 +350,32 @@ class Ledger:
         ds = sorted(by_day)
         return ((ds[0], by_day[ds[0]]), (ds[-1], by_day[ds[-1]])) if len(ds) >= 2 else (None, None)
 
+    def latest_stock(self) -> list[Row]:
+        """Goods by the books on the last known day, from one source: two systems often keep the same goods."""
+        src: dict[str, list[Row]] = defaultdict(list)
+        for r in self.of("stock_book"):
+            if r.date and self.snapshots.get(r.document_id) is not False:
+                src[r.source].append(r)
+        rank = {s: i for i, s in enumerate(self.cost_priority)}
+        for s in sorted(src, key=lambda s: (all(r.amount is None for r in src[s]), rank.get(s, 99))):
+            if live := [r for r in src[s] if r.document_id in self.snapshots]:
+                return live
+            last = max(r.date for r in src[s])
+            return [r for r in src[s] if r.date == last]
+        return []
+
+    def latest_accounts(self, role: str) -> list[Row]:
+        """Balances of accounting accounts of one role from the last trial balance."""
+        rows = [r for r in self.of("acc_end") if r.date and tx.account_role(r.doc_number) == role]
+        if not rows:
+            return []
+        last = max(r.date for r in rows)
+        doc = max(r.document_id for r in rows if r.date == last)
+        return [r for r in rows if r.date == last and r.document_id == doc]
+
     def _covers_period(self, first: date, last: date, slack: int = 5) -> bool:
         """Two inventories describe the period only when they stand at its edges."""
-        ds = [r.date for r in self.primary("sale")]
+        ds = [d for r in self.primary("sale") for d in ((r.date, r.date.replace(day=1)) if r.whole else (r.date,))]
         return bool(ds) and (first - min(ds)).days <= slack and (max(ds) - last).days <= slack
 
     # ---------- profit and loss ----------
@@ -264,9 +400,13 @@ class Ledger:
         gross, ref = total(sales), total(refunds)
         revenue = None if gross is None else gross - (ref or D0)
         src = sorted({r.source for r in sales})
-        put("revenue", "Общая выручка", revenue, "Σ продаж − Σ возвратов", sales + refunds,
-            parts=[part("Продажи", gross, sales), part("Возвраты", ref, refunds, "−")],
-            warnings=[] if refunds or gross is None else ["Данных о возвратах нет: выручка показана без их вычета."])
+        desk = [r for r in sales if r.kind == "cash_in"]
+        put("revenue", "Общая выручка", revenue, "Σ продаж − Σ возвратов" if len(desk) < len(sales) or not sales else "Σ прихода кассы − Σ возвратов", sales + refunds,
+            "estimate" if desk else "actual",
+            parts=[part("Продажи", total([r for r in sales if r.kind != "cash_in"]), [r for r in sales if r.kind != "cash_in"]), *([part("Приход кассы", total(desk), desk)] if desk else []),
+                   part("Возвраты", ref, refunds, "−")],
+            warnings=([] if refunds or gross is None else ["Данных о возвратах нет: выручка показана без их вычета."])
+            + (["Продажи отдельно не записаны: выручкой считается приход кассы (" + ", ".join(month_name(k) for k in sorted(self.from_desk)) + "). В него могли войти размен, займы и предоплаты."] if desk else []))
         out["revenue"].parts += [{"label": f"источник: {tx.SOURCES.get(s, s)}", "value": float(total(
             [r for r in sales if r.source == s]) or 0), "sign": "", "records": sum(r.source == s for r in sales)} for s in src
         ] if len(src) > 1 else []
@@ -317,8 +457,9 @@ class Ledger:
             return sorted((part(cat.get(c, c), total(rs), rs) for c, rs in g.items()), key=lambda p: -(p["value"] or 0))
 
         costs = opex + payroll
-        put("opex", "Операционные расходы", total(costs), "Σ расходов + Σ зарплаты (без закупок и изъятий собственника)", costs,
-            parts=cats(costs))
+        out_desk = any(r.kind == "cash_out" for r in costs)
+        put("opex", "Операционные расходы", total(costs), "Σ расходов + Σ зарплаты (без закупок и изъятий собственника)", costs, "estimate" if out_desk else "actual",
+            parts=cats(costs), warnings=["Расходы отдельно не записаны: взяты выдачи из кассы. Безналичных расходов здесь нет."] if out_desk else [])
         put("fixed", "Постоянные расходы", total(fixed), "Σ по постоянным статьям: " + ", ".join(
             cat.get(c, c).lower() for c in sorted(self.fixed)), fixed, parts=cats(fixed))
         put("variable", "Переменные расходы", total(variable), "Σ остальных статей (без себестоимости)", variable, parts=cats(variable))
@@ -344,7 +485,7 @@ class Ledger:
             warn.append("Себестоимость неизвестна: реальная прибыль может быть ниже.")
         f = "выручка − себестоимость − операционные расходы" + (" − списания" if method == "sales" else "")
         put("net_profit", "Чистая прибыль", net, f + " (по месяцам, где есть и доходы, и расходы)", fr,
-            "partial" if warn else ("estimate" if method in ("purchases", "inventory") else "actual"), warnings=warn,
+            "partial" if warn else ("estimate" if method in ("purchases", "inventory") or desk or out_desk else "actual"), warnings=warn,
             parts=[{"label": m["key"], "value": float(m["profit"]), "sign": "+", "records": 0} for m in full])
         full_rev = sum((m["revenue"] for m in full), D0)
         put("margin", "Рентабельность", (net / full_rev * 100).quantize(Decimal("0.1")) if net is not None and full_rev else None,
@@ -353,7 +494,28 @@ class Ledger:
         for key, kind, lab in (("receivable", "receivable", "Дебиторская задолженность"),
                                ("payable", "payable", "Кредиторская задолженность")):
             snap = self.latest_debts(kind)
-            put(key, lab, total(snap), "Σ последних известных остатков долга по каждому контрагенту", snap)
+            if snap or not (acc := self.latest_accounts(kind)):
+                put(key, lab, total(snap), "Σ последних известных остатков долга по каждому контрагенту", snap)
+            else:
+                v = total(acc) or D0
+                put(key, lab, max(v if kind == "receivable" else -v, D0), "сальдо счетов расчётов по бухгалтерии на конец периода: " + ", ".join(sorted({r.doc_number or "" for r in acc})), acc,
+                    warnings=["Долги известны только общей суммой. Кто должен, видно в ведомости по этому счёту с контрагентами."])
+
+        goods = self.latest_stock()
+        priced, by_price, prices = [r for r in goods if r.amount is not None], [], self.avg_price()
+        for r in goods:  # a list of quantities is valued at the average purchase price
+            if r.amount is None and r.qty is not None and (p := prices.get((norm_name(r.item), base_unit(r.unit)[0]))) is not None:
+                by_price.append((r, r.qty * base_unit(r.unit)[1] * p))
+        if not goods and (acc := self.latest_accounts("stock")):
+            goods = priced = acc
+        known, unknown = len(priced) + len(by_price), len(goods) - len(priced) - len(by_price)
+        v_priced, v_price = total(priced), sum((v for _, v in by_price), D0) if by_price else None
+        put("stock", "Остатки товара по учёту", None if v_priced is None and v_price is None else (v_priced or D0) + (v_price or D0), "Σ стоимости остатков на последнюю известную дату" + (f" ({max(r.date for r in goods):%d.%m.%Y})" if goods else ""), goods,
+            "partial" if unknown else "estimate" if by_price else "actual",
+            [part(t, v, rs) for t, v, rs in (("Стоимость из источника", v_priced, priced), ("Количество × средняя закупочная цена", v_price, [r for r, _ in by_price])) if rs] if by_price else None,
+            ([f"{plural(len(by_price), 'позиция оценена', 'позиции оценены', 'позиций оценены')} по средней закупочной цене: источник прислал только количество."] if by_price else [])
+            + ([f"Стоимость известна у {known} из {len(goods)} позиций."] if unknown and known else [])
+            + (["Источник прислал количество без стоимости, закупочных цен этих товаров тоже нет."] if goods and not known else []))
 
         ci, co, dep = self.of("cash_in"), self.of("cash_out"), self.of("cash_deposit")
         bi, bo = self.of("bank_in"), self.of("bank_out")
@@ -424,15 +586,25 @@ class Ledger:
         return out
 
     def latest_debts(self, kind: str) -> list[Row]:
+        """Last known debts. Balances of a whole system replace its earlier ones completely:
+        who is not there any more has paid. Other documents replace only the names they mention."""
         best: dict[str, list[Row]] = {}
+        live: dict[str, list[Row]] = defaultdict(list)
         for r in self.of(kind):
             if r.date and r.amount is not None:
                 k = norm_name(r.counterparty) or f"#{r.id}"
+                if (last := self.snapshots.get(r.document_id)) is not None:
+                    if last:
+                        live[k].append(r)
+                    continue
                 cur = best.get(k)
                 if not cur or r.date > cur[0].date:
                     best[k] = [r]
                 elif r.date == cur[0].date and r.document_id == cur[0].document_id:
                     cur.append(r)
+        for k, rs in live.items():
+            if k not in best or best[k][0].date <= max(r.date for r in rs):
+                best[k] = rs
         return [r for rs in best.values() for r in rs]
 
     # ---------- series and breakdowns ----------
@@ -451,7 +623,8 @@ class Ledger:
                               ("writeoffs", self.primary("writeoff"), 1), ("refunds", self.primary("refund"), 1),
                               ("discounts", self.primary("discount"), 1)):
             for r in rows:
-                add(r.date, f, sign * r.amount)
+                if step == "month" or not r.whole:  # the sum of a month is not the revenue of its last day
+                    add(r.date, f, sign * r.amount)
         for r in self.of("sale", "visits"):
             if r.date and r.guests is not None:
                 add(r.date, "guests", r.guests)
@@ -467,7 +640,7 @@ class Ledger:
         return out
 
     def breakdown(self, group: str, by: str, limit: int = 12) -> list[dict[str, Any]]:
-        rows = self.primary(group) if group != "costs" else [
+        rows = self.sold_items() or self.primary(group) if (group, by) == ("sale", "item") else self.primary(group) if group != "costs" else [
             r for r in self.primary("expense") + self.primary("payroll")]
         g: dict[str, list[Row]] = defaultdict(list)
         names: dict[str, str] = {}
@@ -490,11 +663,22 @@ class Ledger:
         return out
 
     # ---------- reconciliation of sources ----------
+    def avg_price(self) -> dict[tuple[str, str | None], Decimal]:
+        """Weighted purchase price per base unit."""
+        acc: dict[tuple, list[Decimal]] = defaultdict(lambda: [D0, D0])
+        for r in self.of("purchase"):
+            if r.item and r.qty and r.qty > 0 and r.amount is not None:
+                u, k = base_unit(r.unit)
+                a = acc[(norm_name(r.item), u)]
+                a[0] += r.amount
+                a[1] += r.qty * k
+        return {k: a / q for k, (a, q) in acc.items() if q}
+
     def daily_by_source(self, kinds: tuple[str, ...] = ("sale",)) -> dict[date, dict[str, Decimal]]:
         out: dict[date, dict[str, Decimal]] = defaultdict(dict)
         g: dict[tuple[date, str], list[Row]] = defaultdict(list)
         for r in self.of(*kinds):
-            if r.date and r.amount is not None:
+            if r.date and r.amount is not None and not r.whole:
                 g[(r.date, r.source)].append(r)
         for (d, s), rs in g.items():
             out[d][s] = total(self._drop_same_data(d, rs)) or D0
@@ -507,9 +691,10 @@ class Ledger:
                      "to": max((r.date for r in v if r.date), default=None),
                      "documents": len({r.document_id for r in v})} for k, v in self._kinds.items() if v}
         ds = self.days
-        sale_days = {r.date for r in self.primary("sale")}
+        sale_days = {r.date for r in self.primary("sale") if not r.whole}
         cal = (ds[-1] - ds[0]).days + 1 if ds else 0
-        return {"kinds": kinds, "from": ds[0] if ds else None, "to": ds[-1] if ds else None, "calendar_days": cal,
+        return {"kinds": kinds, "from": ds[0] if ds else None, "to": ds[-1] if ds else None, "calendar_days": cal, "monthly_sums": sorted({month_key(r.date) for r in self.primary("sale") if r.whole}),
+                "monthly_costs": sorted({month_key(r.date) for k in ("expense", "payroll", "purchase") for r in self.primary(k) if r.whole}),
                 "sale_days": len(sale_days), "records": len(self.rows), "excluded_unconfirmed": self.excluded,
                 "missing": [k for k in ("sale", "expense", "payroll", "purchase", "stock_fact", "recipe", "writeoff", "refund",
                                         "cash_close", "bank_in", "shift", "receivable") if k not in kinds]}
@@ -536,12 +721,35 @@ def load(scope: Scope) -> Ledger:
     with session_scope() as db:
         b = db.get(Business, scope.business_id)
         rows = [Row(*r) for r in db.execute(q.order_by(Record.id))]
+        if scope.date_from:  # a monthly sum cannot be divided: it is left out when the filter cuts its month
+            rows = [r for r in rows if not (r.whole and r.date and r.date.replace(day=1) < scope.date_from)]
         profile = dict(b.profile or {}) if b else {}
+        snapshots = _snapshots(db, scope)
     if scope.include_unconfirmed:
         used = rows
     else:
         used = [r for r in rows if r.status == "confirmed"]
-    return Ledger(used, profile, excluded=len(rows) - len(used))
+    return Ledger(used, profile, excluded=len(rows) - len(used), snapshots=snapshots)
+
+
+def _snapshots(db: Any, scope: Scope) -> dict[int, bool]:
+    """Balances read from 1C and iiko. One system is recognised by its address, so a connection that
+    was deleted and created again does not double the debts."""
+    out: dict[int, bool] = {}
+    last: dict[tuple[str, str], tuple[str, int]] = {}
+    for i, kind, meta, url in db.execute(select(Document.id, Document.doc_type, Document.meta, Connection.base_url).outerjoin(Connection, Connection.id == Document.connection_id)
+                                         .where(Document.business_id == scope.business_id, Document.status != "rejected", Document.doc_type.in_(("stock", "debts")))):
+        at = (meta or {}).get("at")
+        if not at or not (meta or {}).get("snapshot"):
+            continue
+        out[i] = False
+        if (scope.date_from and at < scope.date_from.isoformat()) or (scope.date_to and at > scope.date_to.isoformat()):
+            continue
+        k = (url or meta["snapshot"], kind)
+        last[k] = max(last.get(k, ("", 0)), (at, i))
+    for _, i in last.values():
+        out[i] = True
+    return out
 
 
 def compare_document(business_id: int, doc_id: int, tolerance: Decimal = Decimal(1)) -> dict[str, Any]:
