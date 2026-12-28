@@ -102,9 +102,16 @@ jobs:
           $r | ConvertTo-Json -Compress
       - name: The second double click opens the same program
         run: |
-          if ($IsWindows) { $out = cmd /c START.bat } else { $out = ./START.command }
+          $log = Join-Path $env:RUNNER_TEMP "second.txt"
+          # a file, not a pipe: the browser that opens may keep a pipe busy
+          $p = if ($IsWindows) { Start-Process cmd -PassThru -ArgumentList '/c', 'START.bat' -RedirectStandardOutput $log -RedirectStandardError "$log.err" }
+          else { Start-Process ./START.command -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" }
+          $null = $p.Handle
+          $ended = $p.WaitForExit(90000)
+          $out = Get-Content $log, "$log.err" -Encoding utf8 -Raw
           $out
-          if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
+          if (-not $ended) { throw "still running" }
+          if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
           if ("$out" -match 'устанавливаю' -or "$out" -notmatch 'уже работает') { throw "not the same program" }
       - name: The shortcut on the desktop leads to the program
         if: runner.os == 'Windows'
