@@ -1,7 +1,9 @@
 """The server as the user starts it: `python -m audit serve`."""
 
+import contextlib
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -83,7 +85,10 @@ def test_double_click_starts_once(tmp_path):
     logs = [tmp_path / f"{i}.txt" for i in range(2)]
     text = [""] * 2
     with socket.socket() as other:
-        other.bind(("127.0.0.1", 0))
+        for port in random.sample(range(20000, 30000), 50):  # below the ports the system gives to the tests running beside
+            with contextlib.suppress(OSError):
+                other.bind(("127.0.0.1", port))
+                break
         other.listen()
         env["AUDIT_PORT"] = str(other.getsockname()[1])
         cmd = [sys.executable, "-m", "audit", "start", "--no-browser"]

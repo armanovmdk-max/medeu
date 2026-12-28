@@ -84,7 +84,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install and start with one file, as a user does
+      - name: Install and start with one file, a second double click opens the same program
         run: |
           $log = Join-Path $env:RUNNER_TEMP "start.txt"
           $p = if ($IsWindows) { Start-Process cmd -PassThru -ArgumentList '/c', 'START.bat -NoBrowser' -RedirectStandardOutput $log -RedirectStandardError "$log.err" }
@@ -100,8 +100,8 @@ jobs:
           if ((Invoke-WebRequest http://127.0.0.1:8100/).StatusCode -ne 200) { throw "no page" }
           $r = Invoke-RestMethod http://127.0.0.1:8100/api/setup -Method Post -ContentType application/json -Headers @{ 'X-Audit' = '1' } -Body '{"login":"owner","password":"owner-password"}'
           $r | ConvertTo-Json -Compress
-      - name: The second double click opens the same program
-        run: |
+          # in the same step: the end of a step closes the programs it started
+          $first = $p
           $log = Join-Path $env:RUNNER_TEMP "second.txt"
           # a file, not a pipe: the browser that opens may keep a pipe busy
           $p = if ($IsWindows) { Start-Process cmd -PassThru -ArgumentList '/c', 'START.bat' -RedirectStandardOutput $log -RedirectStandardError "$log.err" }
@@ -113,6 +113,7 @@ jobs:
           if (-not $ended) { throw "still running" }
           if ($p.ExitCode -ne 0) { throw "exit code $($p.ExitCode)" }
           if ("$out" -match 'устанавливаю' -or "$out" -notmatch 'уже работает') { throw "not the same program" }
+          if ($first.HasExited) { throw "the program has stopped" }
       - name: The shortcut on the desktop leads to the program
         if: runner.os == 'Windows'
         run: |
