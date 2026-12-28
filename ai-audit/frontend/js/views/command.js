@@ -1,43 +1,31 @@
 // Live command center. Everything on the screen comes from the database and the event stream.
-import { h, s, fill, api, post, state, icon, button, badge, status, STATUS, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, panel, facts, label, toast, ask, check, field, download, empty, period, WEB } from '../core.js';
+import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB } from '../core.js';
 import { uploadDialog } from './documents.js';
 import { showFinding, MANY } from './investigations.js';
+import { scene } from '../scene.js';
 
-// around the core clockwise in the order of work
-const PLACE = { chief: [50, 10], ocr: [70.5, 10], cash: [89, 27], stock: [90, 48], foodcost: [89, 69], purchase: [81.5, 89], hr: [60.5, 90], sales: [39.5, 90], accounting: [18.5, 89], finance: [11, 69], fraud: [10, 48], qc: [11, 27], profit: [29.5, 10] };
-const PRIORITY = ['running', 'error', 'review', 'pending', 'paused', 'stopped', 'done'];
 const STAGES = ['received', 'stored', 'ocr', 'extract', 'table', 'arithmetic', 'handoff', 'match', 'deviations', 'conclusion'];
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const watched = new Set(); // audits whose course was already shown on this visit
 
 export default async function command({ signal, biz }) {
-  let audits = await api(`/businesses/${biz.id}/audits`), audit = audits[0] ? await api(`/audits/${audits[0].id}`) : null, at = Date.now();
+  let audits = await api(`/businesses/${biz.id}/audits`), audit = audits[0] ? await api(`/audits/${audits[0].id}`) : null, at = Date.now(), asked = at;
   let docs = await api(`/businesses/${biz.id}/documents`);
-  const events = await api(`/events?business_id=${biz.id}&limit=60`);
+  const events = await api(`/events?business_id=${biz.id}&limit=250`), newest = events.at(-1)?.id || 0;
 
   const controls = h('div', { class: 'row controls' }), phases = h('ol', { class: 'phases' }), clockEl = h('div', { class: 'elapsed' }), sums = h('div', { class: 'sums' }), left = h('p', { class: 'mute left' });
-  const nodes = {}, links = {}, wires = s('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none', class: 'wires', 'aria-hidden': 'true' }), sparks = h('div', { class: 'sparks', 'aria-hidden': 'true' });
-  const coreText = h('span', { class: 'cs' }), coreSub = h('small'), core = h('button', { type: 'button', class: 'core', onclick: () => (location.hash = link('settings', 'claude')) }, h('i', { class: 'ring r1' }), h('i', { class: 'ring r2' }), h('i', { class: 'ball' }), h('span', { class: 'ct' }, h('b', null, 'CLAUDE AI CORE'), coreText, coreSub));
-  const stage = h('div', { class: 'stage' }, wires, sparks, core);
-  for (const a of state.dict.agents) {
-    const [x, y] = PLACE[a.id], dx = 50 - x, dy = 48 - y;
-    links[a.id] = s('path', { d: `M50 48Q${50 - dx * 0.35} ${48 - dy * 0.75} ${x} ${y}`, 'vector-effect': 'non-scaling-stroke' });
-    wires.append(links[a.id]);
-    nodes[a.id] = h('button', { type: 'button', class: 'agent', style: { '--x': `${x}%`, '--y': `${y}%` }, onclick: () => openAgent(a.id) }, h('b', null, a.name), h('span', { class: 'at' }, a.title), h('span', { class: 'as' }), h('span', { class: 'an' }));
-    stage.append(nodes[a.id]);
-  }
+  const live = scene({ signal, onAgent: openAgent, onReplay: replay, onCore: () => (location.hash = link('settings', 'claude')), docsLink: link('documents'), reportLink: (id) => link('reports', id) });
   const feed = h('ol', { class: 'feed', 'aria-label': 'Лента событий' }), line = h('div', { class: 'pipes' });
 
-  const taskOf = (id) => (audit?.tasks || []).filter((t) => t.agent === id).sort((a, b) => PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status))[0];
   const elapsed = () => (audit ? audit.progress.active_ms + (audit.status === 'running' ? Date.now() - at : 0) : 0);
 
   function drawControls() {
-    const st = audit?.status, live = st === 'running', kids = [];
+    const st = audit?.status, runs = st === 'running', kids = [];
     if (canEdit()) {
       kids.push(button('Загрузить документы', () => uploadDialog(biz, reloadDocs), { ico: 'upload', kind: docs.length ? '' : 'primary' }));
-      if (live) kids.push(button('Приостановить', () => act('pause'), { ico: 'pause' }));
+      if (runs) kids.push(button('Приостановить', () => act('pause'), { ico: 'pause' }));
       if (st === 'paused') kids.push(button('Продолжить', () => act('resume'), { ico: 'play', kind: 'primary' }));
-      if (live || st === 'paused') kids.push(button('Остановить', async () => { if (await ask('Остановить аудит?', 'Результаты завершённых задач сохранятся. Продолжить этот аудит можно будет повторной проверкой.', 'Остановить', 'danger')) await act('stop'); }, { ico: 'stop' }));
-      if (!live && st !== 'paused') kids.push(button('Начать аудит', startDialog, { ico: 'play', kind: docs.length ? 'primary' : '', disabled: !docs.length, title: docs.length ? '' : 'Сначала загрузите документы' }));
+      if (runs || st === 'paused') kids.push(button('Остановить', async () => { if (await ask('Остановить аудит?', 'Результаты завершённых задач сохранятся. Продолжить этот аудит можно будет повторной проверкой.', 'Остановить', 'danger')) await act('stop'); }, { ico: 'stop' }));
+      if (!runs && st !== 'paused') kids.push(button('Начать аудит', startDialog, { ico: 'play', kind: docs.length ? 'primary' : '', disabled: !docs.length, title: docs.length ? '' : 'Сначала загрузите документы' }));
       if (['done', 'stopped', 'error'].includes(st)) kids.push(button('Повторить проверку', async () => { if (await ask('Повторить проверку?', 'Все 13 агентов проверят данные заново. Ваши решения по карточкам сохранятся.', 'Повторить')) await act('retry'); }, { ico: 'repeat' }));
       if (st === 'done') kids.push(button('Сформировать отчёт', () => act('report'), { ico: 'report', title: 'Пересобрать отчёт с учётом ваших решений' }));
     }
@@ -48,19 +36,8 @@ export default async function command({ signal, biz }) {
 
   function drawAudit() {
     drawControls();
-    const claude = state.claude?.problem ?? audit?.claude.problem, busy = (audit?.tasks || []).filter((t) => t.status === 'running').length;
-    core.classList.toggle('busy', busy > 0 || docs.some((d) => d.status === 'processing')); core.classList.toggle('off', Boolean(claude));
-    coreText.textContent = claude ? 'не подключён' : busy ? `работает: ${plural(busy, 'задача', 'задачи', 'задач')}` : 'готов к работе';
-    coreSub.textContent = claude ? 'считает только программа' : audit?.claude.calls ? `${plural(audit.claude.calls, 'запрос', 'запроса', 'запросов')}${WEB ? '' : ` · ${num(audit.claude.cost_usd, 2)} $`}` : WEB ? 'ваш аккаунт claude.ai' : state.claude?.model || '';
-    core.title = claude || 'Настройки Claude';
-    for (const a of state.dict.agents) {
-      const t = taskOf(a.id), el = nodes[a.id], [text, tone] = STATUS[t?.status || 'pending'];
-      el.className = `agent ${tone}`;
-      fill(el.querySelector('.as'), h('i'), text);
-      el.querySelector('.an').textContent = !t ? '' : t.status === 'running' ? t.step || 'Работает' : [t.records ? `${num(t.records)} зап.` : '', t.findings ? `${t.findings} карт.` : ''].filter(Boolean).join(' · ');
-      el.setAttribute('aria-label', `${a.title}: ${text}. ${a.duty}`);
-      links[a.id].setAttribute('class', t ? `on ${tone}` : '');
-    }
+    const claude = state.claude?.problem ?? audit?.claude.problem;
+    live.show({ audit, docs, claude: claude || '', sub: audit?.claude.calls ? `${plural(audit.claude.calls, 'запрос', 'запроса', 'запросов')}${WEB ? '' : ` · ${num(audit.claude.cost_usd, 2)} $`}` : WEB ? 'ваш аккаунт claude.ai' : state.claude?.model || '' }, asked);
     const p = audit?.progress;
     fill(phases, (p?.phases || Object.entries(state.dict.phases).map(([n, x]) => ({ n, name: x.name, target_from: x.from, target_to: x.to, status: 'pending' }))).map((x) => h('li', { class: x.status, style: { flexGrow: x.target_to - x.target_from } }, h('i', null, h('b', { style: { width: `${x.tasks ? (x.done / x.tasks) * 100 : 0}%` } })), h('span', null, x.name), h('small', null, `${x.target_from}–${x.target_to} мин${x.tasks ? ` · ${x.done} из ${x.tasks}` : ''}`))));
     left.textContent = p && p.left.length ? `Осталось: ${p.left.slice(0, 4).join('; ')}${p.left.length > 4 ? ` и ещё ${p.left.length - 4}` : ''}` : '';
@@ -84,18 +61,19 @@ export default async function command({ signal, biz }) {
       return h('a', { class: 'pipe', href: link('document', d.id) }, h('div', null, h('b', null, d.name), status(d.status)), h('ol', null, STAGES.filter((x) => photo || x !== 'ocr').map((x) => { const i = STAGES.indexOf(x), waits = d.status === 'waiting_ai' && !d.record_count; return h('li', { class: waits ? (i < 2 ? 'done' : i === 2 ? 'hold' : '') : d.status === 'waiting_ai' && x === 'ocr' ? 'hold' : i < n || d.stage === 'conclusion' ? 'done' : i === n ? 'now' : '', title: state.dict.stages[x] }); })), h('small', null, d.status === 'processing' || d.status === 'queued' ? state.dict.stages[d.stage] || 'В очереди' : d.error || d.conclusion || d.problems[0] || state.dict.stages[d.stage]));
     }) : h('p', { class: 'mute' }, 'Документов пока нет. Загрузите выгрузки из 1С и iiko, выписку банка или фотографии журнала.'));
   }
-  const addEvent = (e) => {
+  const addEvent = (e, fresh) => {
     if (!e.id) return;
     const who = e.agent ? agent(e.agent).title : '';
-    feed.prepend(h('li', { class: e.level }, h('time', null, clock(e.at)), h('div', null, h('p', null, e.message), who && !e.message.startsWith(who) && h('small', null, who))));
+    feed.prepend(h('li', { class: `${e.level} ${fresh === true ? 'new' : ''}` }, h('time', null, clock(e.at)), h('div', null, h('p', null, e.message), who && !e.message.startsWith(who) && h('small', null, who))));
     while (feed.children.length > 120) feed.lastChild.remove();
   };
-  function spark(from, to) { // a real hand-off: agent → core → agent
-    if (calm.matches || !PLACE[from] || !PLACE[to] || document.hidden || sparks.children.length > 12) return;
-    const p = [PLACE[from], [50, 48], PLACE[to]].map(([x, y]) => ({ left: `${x}%`, top: `${y}%` })), dot = h('i');
-    sparks.append(dot);
-    dot.animate([{ ...p[0], opacity: 0 }, { ...p[0], opacity: 1, offset: 0.06 }, { ...p[1], opacity: 1, offset: 0.5 }, { ...p[2], opacity: 1, offset: 0.94 }, { ...p[2], opacity: 0 }], { duration: 1500, easing: 'ease-in-out' }).onfinish = () => dot.remove();
-    nodes[to].animate([{ filter: 'brightness(1)' }, { filter: 'brightness(1.6)' }, { filter: 'brightness(1)' }], { duration: 700, delay: 1300 });
+  /** The course of the last audit from the journal: first the documents, then the agents. */
+  async function replay() {
+    const id = audit.id, [run, before] = await Promise.all([api(`/events?audit_id=${id}&limit=500`), api(`/events?business_id=${biz.id}&limit=500`)]);
+    if (signal.aborted || !run.length || audit.id !== id) return;
+    const start = run.findLastIndex((e) => e.type === 'audit.started'), first = run[Math.max(0, start)];
+    watched.add(id);
+    live.replay([...before.filter((e) => e.id < first.id && /^document\.(received|handoff)$/.test(e.type)).slice(-48), ...run.slice(Math.max(0, start))], `Запись аудита: ${when(audit.started_at || first.at)}`);
   }
 
   async function openAgent(id) {
@@ -106,6 +84,10 @@ export default async function command({ signal, biz }) {
     fill(body, h('p', { class: 'code' }, a.name), parts.map((t) => taskView(t, audit, async (what) => { await post(`/tasks/${t.id}/${what}`); d.close(); await reload(); })));
   }
 
+  /** Brings the agents on the screen of a phone, where the buttons are above them. */
+  const look = () => live.el.scrollIntoView({ block: innerWidth > 900 ? 'nearest' : 'start', behavior: motion.on ? 'smooth' : 'auto' });
+  const lookFirst = () => { if (live.playing && innerWidth <= 900 && scrollY < 5) look(); }; // only while the person has not moved the page
+
   async function startDialog() {
     const f = await api(`/businesses/${biz.id}/filters`), from = h('input', { type: 'date', value: f.from || '' }), to = h('input', { type: 'date', value: f.to || '' });
     const waiting = docs.reduce((n, d) => n + d.to_review, 0), un = check('Учитывать неподтверждённые записи', { disabled: !waiting }), ai = check('Использовать Claude', { checked: !state.claude?.problem, disabled: Boolean(state.claude?.problem) });
@@ -115,33 +97,36 @@ export default async function command({ signal, biz }) {
       const sources = src.filter((x) => x.input.checked).map((x) => x.input.value);
       if (!sources.length) throw new Error('Отметьте хотя бы один источник');
       await post(`/businesses/${biz.id}/audits`, { period_from: from.value || null, period_to: to.value || null, sources: sources.length === src.length ? [] : sources, branches: branch.filter((x) => x.input.checked).map((x) => x.input.value), include_unconfirmed: un.input.checked, use_ai: ai.input.checked });
-      d.close(); await reload();
+      d.close(); look(); await reload();
     }, { kind: 'primary', ico: 'play' })] });
   }
 
   async function reload() {
+    const from = Date.now();
     audits = await api(`/businesses/${biz.id}/audits`);
-    audit = audits[0] ? await api(`/audits/${audits[0].id}`) : null; at = Date.now();
+    audit = audits[0] ? await api(`/audits/${audits[0].id}`) : null; at = Date.now(); asked = from;
     if (!signal.aborted) drawAudit();
   }
   async function reloadDocs() { docs = await api(`/businesses/${biz.id}/documents`); if (!signal.aborted) { drawDocs(); drawAudit(); } }
   const slow = throttle(reload, 350), slowDocs = throttle(reloadDocs, 500);
   onEvent((e) => {
-    if (e.business_id !== biz.id) return;
-    addEvent(e);
+    if (e.business_id !== biz.id || (e.id && e.id <= newest)) return;
+    addEvent(e, true); live.event(e);
+    if (e.type === 'audit.started') watched.add(e.audit_id);
     if (e.type === 'agent.step') { const t = audit?.tasks.find((x) => x.id === e.data.task_id); if (t) { t.step = e.message; if (e.data.records) t.records = e.data.records; drawAudit(); } }
     else if (/^(audit|agent|finding)\./.test(e.type)) slow();
     if (e.type.startsWith('document.') || e.type.startsWith('sync.')) slowDocs();
-    if (e.type === 'agent.handoff' || e.type === 'document.handoff') spark(e.data.from_agent, e.data.to_agent);
   }, signal);
   const timer = setInterval(() => audit?.status === 'running' && tick(), 1000);
   signal.addEventListener('abort', () => clearInterval(timer));
 
-  events.forEach(addEvent); drawDocs(); drawAudit();
+  events.slice(-60).forEach((e) => addEvent(e)); drawDocs(); drawAudit();
+  if (!audit) { events.filter((e) => Date.now() - Date.parse(e.at) < 20000).forEach(live.event); setTimeout(() => !signal.aborted && lookFirst(), 500); } // the documents came while the screen was opening
+  if (audit?.status === 'done' && !watched.has(audit.id)) setTimeout(() => !signal.aborted && replay().then(lookFirst, () => {}), 700);
   if (!state.claude) setTimeout(() => !signal.aborted && drawAudit(), 600);
   return [
     h('div', { class: 'bar' }, controls, clockEl), phases, left,
-    h('div', { class: 'deck' }, stage, h('section', { class: 'panel events' }, h('header', { class: 'ph' }, h('h2', null, 'События'), badge('в реальном времени', 'run')), feed)),
+    h('div', { class: 'deck' }, live.el, h('section', { class: 'panel events' }, h('header', { class: 'ph' }, h('h2', null, 'События'), badge('в реальном времени', 'run')), feed)),
     sums, panel(h('h2', null, 'Обработка документов'), line),
   ];
 }

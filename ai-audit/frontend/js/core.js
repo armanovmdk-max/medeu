@@ -104,9 +104,20 @@ export const STATUS = { // text, tone
   uploaded: ['Загружен', 'mute'], processing: ['Обрабатывается', 'run'], waiting_ai: ['Ждёт Claude', 'warn'], rejected: ['Исключён', 'mute'], new: ['Не проверено', 'mute'], ok: ['Работает', 'good'], sync: ['Загрузка', 'run'],
   recognized: ['Распознано', 'mute'], confirmed: ['Подтверждено', 'good'],
 };
-const GLYPH = { good: 'ok', warn: 'warn', bad: 'close', run: 'repeat', mute: 'clock' };
+export const GLYPH = { good: 'ok', warn: 'warn', bad: 'close', run: 'repeat', mute: 'clock' };
 export const badge = (text, tone = 'mute') => h('span', { class: `badge ${tone}` }, icon(GLYPH[tone] || 'clock'), text);
 export const status = (st) => badge(...(STATUS[st] || [st, 'mute']));
+
+// ---------- motion ----------
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let choice = null; // the person's own choice comes before the setting of the device
+try { choice = localStorage.getItem('motion'); } catch { /* a page without storage */ }
+export const motion = {
+  get on() { return choice ? choice === 'on' : !still.matches; },
+  set on(yes) { choice = yes ? 'on' : 'off'; try { localStorage.setItem('motion', choice); } catch { /* until the page is closed */ } calm(); },
+};
+const calm = () => document.documentElement.classList.toggle('calm', !motion.on);
+still.addEventListener('change', calm); calm();
 
 // ---------- widgets ----------
 export function toast(text, tone = 'info') {
