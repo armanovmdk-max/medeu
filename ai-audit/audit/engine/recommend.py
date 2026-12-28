@@ -80,7 +80,7 @@ class Recommender:
     # ---------- menu ----------
     def _margin(self) -> list[Advice]:
         target = self.det.t("foodcost_pct") / 100
-        stats = [d for d in self.det.dish_stats(self.led.primary("sale")) if d["cost"] > d["revenue"] * target]
+        stats = [d for d in self.det.dish_stats(self.led.sold_items()) if d["cost"] > d["revenue"] * target]
         if not stats:
             return []
         stats.sort(key=lambda d: -(d["cost"] - d["revenue"] * target))
@@ -195,11 +195,12 @@ class Recommender:
         if span < 14:
             return []
         used: dict[str, Decimal] = defaultdict(lambda: D0)
-        for r in self.led.primary("sale") + self.led.primary("writeoff"):
+        sold = [r for r in self.led.sold_items() if not r.whole or r.date.replace(day=1) >= start]
+        for r in sold + self.led.primary("writeoff"):
             if r.item and r.qty and start <= r.date <= last:
                 used[norm_name(r.item)] += r.qty * base_unit(r.unit)[1]
         rec = self.det.recipes()
-        for s in self.led.primary("sale"):
+        for s in sold:
             for r in rec.get(norm_name(s.item), []) if s.item and s.qty and start <= s.date <= last else []:
                 if r.qty:
                     used[norm_name(r.item)] += s.qty * r.qty * base_unit(r.unit)[1]
@@ -229,7 +230,7 @@ class Recommender:
 
     # ---------- people ----------
     def _shifts(self) -> list[Advice]:
-        sh, pay, sales = self.led.of("shift"), self.led.primary("payroll"), self.led.primary("sale")
+        sh, pay, sales = self.led.of("shift"), self.led.primary("payroll"), [r for r in self.led.primary("sale") if not r.whole]
         sh = [s for s in sh if s.employee and s.date]
         if len(sh) < 20 or not pay or not sales:
             return []

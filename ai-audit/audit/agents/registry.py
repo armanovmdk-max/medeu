@@ -56,7 +56,7 @@ AGENTS: dict[str, Agent] = {a.id: a for a in (
           (), ("total", "note"),
           "Ты оцениваешь качество документов: что распознано ненадёжно, где не сходится арифметика, каких страниц не хватает. Ошибка распознавания — не нарушение."),
     Agent("accounting", "ACCOUNTING AUDITOR", "Аудитор бухгалтерии", "БУХ", "1С, банк, задолженности, нумерация документов", "accounting",
-          ("receivable", "payable", "cash_flow"), ("sale", "bank_in", "bank_out", "receivable", "payable", "expense"),
+          ("receivable", "payable", "cash_flow"), ("sale", "bank_in", "bank_out", "receivable", "payable", "expense", "acc_debit", "acc_credit", "acc_end"),
           "Ты сверяешь управленческий учёт с бухгалтерией и банком."),
     Agent("profit", "PROFIT OPTIMIZATION", "Оптимизатор прибыли", "ПРБ", "Экономия, рост маржи, сроки и приоритеты", None,
           ("revenue", "gross_profit", "net_profit", "margin", "purchases", "payroll"), (),

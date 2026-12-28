@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
+from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
 from pydantic import BaseModel, Field
@@ -33,7 +34,7 @@ STAGES = {
 AGENT_FOR = {
     "sales": "sales", "refunds": "cash", "voids": "cash", "discounts": "cash", "cash": "cash", "purchases": "purchase",
     "purchase_note": "purchase", "receipts": "stock", "writeoffs": "stock", "transfers": "stock", "stock": "stock",
-    "expenses": "finance", "payroll": "hr", "shifts": "hr", "bank": "accounting", "debts": "accounting", "recipes": "foodcost",
+    "expenses": "finance", "payroll": "hr", "shifts": "hr", "bank": "accounting", "debts": "accounting", "osv": "accounting", "recipes": "foodcost",
 }
 
 
@@ -153,13 +154,10 @@ def _refresh(db: Any, d: Document) -> None:
 class SheetGuess(BaseModel):
     class Col(BaseModel):
         index: int = Field(description="номер столбца, начиная с 0")
-        field: Literal["skip", "date", "time", "doc_number", "op", "item", "dish", "ingredient", "category", "counterparty",
-                       "employee", "branch", "qty", "unit", "price", "amount", "cost", "discount", "refund", "income", "outcome",
-                       "payment", "guests", "hours", "norm", "book_qty", "fact_qty", "open_balance", "close_balance", "deposit",
-                       "receivable", "payable", "due", "text"]
+        field: Literal[tuple(tabular.FIELD_LABELS)]  # type: ignore[valid-type]
     header_row: int = Field(description="номер строки с названиями столбцов, начиная с 0; -1, если таблица не финансовая")
     dataset: Literal["sales", "refunds", "voids", "discounts", "purchases", "receipts", "writeoffs", "transfers", "stock",
-                     "expenses", "payroll", "shifts", "cash", "bank", "debts", "recipes", "journal", "unknown"]
+                     "expenses", "payroll", "shifts", "cash", "bank", "debts", "osv", "recipes", "journal", "unknown"]
     columns: list[Col]
 
 
@@ -359,12 +357,12 @@ class DocumentService:
                 manual = True
             else:
                 manual = False
-                m = await in_thread(tabular.detect, sh, f"{info['name']} {title}", info["doc_type"])
+                m = await in_thread(tabular.detect, sh, f"{Path(info['name']).stem} {title}".strip(), info["doc_type"], info["year"])
                 if m.header_row < 0 or m.dataset == "unknown":
                     guess = await self._ask_mapping(info, sh)
                     m = guess or m
             res = await in_thread(tabular.import_sheet, sh, m, year_hint=info["year"], default_branch=info["branch"],
-                                          exact=exact)
+                                  exact=exact, file_name=f"{Path(info['name']).stem} {title}".strip())
             pid = await in_thread(self._page, info["id"], sh.page if not exact else n, sh.name)
             for r in res.records:
                 r["page_id"] = pid
@@ -489,7 +487,7 @@ def _join_split_tables(sheets: list[tabular.Sheet]) -> list[tabular.Sheet]:
     for s in sheets:
         m = tabular.detect(s)
         if m.header_row >= 0:
-            header = s.rows[m.header_row]
+            header = m.headers  # two header rows are already joined here
         elif header is not None and s.rows and len(s.rows[0]) == len(header):
             s.rows = [header, *s.rows]
     return sheets

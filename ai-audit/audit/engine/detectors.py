@@ -12,6 +12,7 @@ Categories
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,8 +23,8 @@ from typing import Any
 
 from audit.documents import paper
 from audit.engine import taxonomy as tx
-from audit.engine.ledger import D0, Ledger, Row, month_key, month_name, total
-from audit.engine.values import base_unit, norm_doc, norm_name, plural
+from audit.engine.ledger import COST_PRIORITY, D0, Ledger, Row, by_month, month_key, month_name, total
+from audit.engine.values import base_unit, norm_doc, norm_name, parse_date, plural
 
 THRESHOLDS: dict[str, tuple[float, str]] = {
     "cash_tolerance": (100, "Допустимое расхождение кассы за день, в валюте"),
@@ -85,6 +86,15 @@ def by(rows: list[Row], key: Callable[[Row], Any]) -> dict[Any, list[Row]]:
     for r in rows:
         g[key(r)].append(r)
     return g
+
+
+def month_range(a: date, b: date) -> list[str]:
+    """2025-01, 2025-02, … for a period."""
+    out, d = [], a.replace(day=1)
+    while d <= b:
+        out.append(month_key(d))
+        d = (d + timedelta(days=32)).replace(day=1)
+    return out
 
 
 class Detectors:
@@ -280,34 +290,59 @@ class Detectors:
             self.skip("Склад: нет инвентаризаций, складские расхождения проверить нельзя.")
             return out
         prices = self.avg_price()
-        fb = {(r.document_id, r.date, norm_name(r.item), r.branch): r for r in fact if r.item and r.qty is not None}
-        groups: dict[tuple, list[tuple[Row, Row, Decimal, Decimal]]] = defaultdict(list)
-        for b in book:
-            f = fb.get((b.document_id, b.date, norm_name(b.item), b.branch))
-            if not f or b.qty is None:
-                continue
-            q = b.qty - f.qty
-            u, k = base_unit(b.unit)
-            p = b.price or f.price or (prices[(norm_name(b.item), u)] * k if (norm_name(b.item), u) in prices else None)
+        groups: dict[tuple, list[tuple[Row, Row, Decimal, Decimal, Decimal, Decimal]]] = defaultdict(list)
+        for f, b in self._counted(book, fact):
+            (u, kb), (_, kf) = base_unit(b.unit), base_unit(f.unit)
+            q = b.qty * kb - f.qty * kf
+            p = b.price / kb if b.price else f.price / kf if f.price else b.amount / (b.qty * kb) if b.amount and b.qty > 0 else prices.get((norm_name(b.item), u))
             if q and p:
-                groups[(b.document_id, b.date, b.branch)].append((b, f, q, p))
-        for (_, d, br), items in groups.items():
+                groups[(f.document_id, f.date, f.branch, b.document_id)].append((b, f, q, p, kb, kf))
+        for (doc, d, br, other), items in groups.items():
             lack = [i for i in items if i[2] > 0]
             extra = [i for i in items if i[2] < 0]
             if lack:
-                amt = sum((q * p for _, _, q, p in lack), D0)
+                amt = sum((i[2] * i[3] for i in lack), D0)
                 lack.sort(key=lambda i: -(i[2] * i[3]))
-                terms = [t for b, f, _, p in lack for t in (term(f"{b.item}: учёт", [b], 1, "qty", p), term(f"{b.item}: факт", [f], -1, "qty", p))]
+                terms = [t for b, f, _, p, kb, kf in lack for t in (term(f"{b.item}: учёт", [b], 1, "qty", p * kb), term(f"{b.item}: факт", [f], -1, "qty", p * kf))]
+                src = "" if doc == other else f" Остатки по учёту взяты из другого документа ({tx.SOURCES.get(lack[0][0].source, '')}, {lack[0][0].date:%d.%m.%Y})."
                 out.append(Draft(
-                    "STK-01", "confirmed_loss", f"Недостача по инвентаризации{f' {d:%d.%m.%Y}' if d else ''}{f', {br}' if br else ''}",
+                    "STK-01", "confirmed_loss" if doc == other else "deviation", f"Недостача по инвентаризации{f' {d:%d.%m.%Y}' if d else ''}{f', {br}' if br else ''}",
                     f"Не хватает товара: {plural(len(lack), 'позиция', 'позиции', 'позиций')}. Больше всего: " + ", ".join(
-                        f"{b.item} — {m(q)} {b.unit or ''} на {m(q * p)}" for b, _, q, p in lack[:4]) + ".",
+                        f"{b.item} — {m(q)} {base_unit(b.unit)[0] or ''} на {m(q * p)}" for b, _, q, p, _, _ in lack[:4]) + "." + src,
                     f"Σ (остаток по учёту − факт) × цена = {m(amt)}", amt, d, terms, ids([i[0] for i in lack], [i[1] for i in lack]),
-                    "high", 0.9, ["ошибка пересчёта", "не проведены списания или перемещения", "пересорт: излишки других позиций на "
-                                  + m(-sum((q * p for _, _, q, p in extra), D0))],
+                    "high", 0.9 if doc == other else 0.75, ["ошибка пересчёта", "не проведены списания или перемещения", "пересорт: излишки других позиций на "
+                                  + m(-sum((i[2] * i[3] for i in extra), D0)), *([] if doc == other else ["остатки сняты в разное время дня"])],
                     ["Пересчитать позиции с наибольшей недостачей", "Проверить непроведённые документы на дату инвентаризации"],
-                    [{"товар": b.item, "учёт": float(b.qty), "факт": float(f.qty), "разница": float(q), "цена": float(p), "сумма": float(q * p)}
-                     for b, f, q, p in lack[:50]]))
+                    [{"товар": b.item, "учёт": float(b.qty * kb), "факт": float(f.qty * kf), "разница": float(q), "цена": float(p), "сумма": float(q * p)}
+                     for b, f, q, p, kb, kf in lack[:50]]))
+        return out
+
+    def _counted(self, book: list[Row], fact: list[Row]) -> list[tuple[Row, Row]]:
+        """(counted, by the books) for every item of an inventory list. The books may be in the same document
+        or in another one: balances of 1C or iiko on the same day."""
+        near = by([b for b in book if b.item and b.qty is not None], lambda b: norm_name(b.item))
+        out, alone = [], defaultdict(list)
+        has_pair = {b.document_id for b in book}
+        for f in fact:
+            if not f.item or f.qty is None:
+                continue
+            unit = base_unit(f.unit)[0]
+            same = [b for b in near.get(norm_name(f.item), []) if base_unit(b.unit)[0] == unit or None in (unit, base_unit(b.unit)[0])]
+            own = [b for b in same if b.document_id == f.document_id and b.date == f.date and b.branch == f.branch]
+            if own:
+                out.append((f, own[-1]))
+                continue
+            if f.document_id in has_pair or not f.date:
+                continue
+            other = [b for b in same if b.date and b.document_id != f.document_id and (b.branch == f.branch or None in (b.branch, f.branch))]
+            days = [b for b in other if abs((b.date - f.date).days) <= 1]
+            if days:
+                best = min(days, key=lambda b: (abs((b.date - f.date).days), COST_PRIORITY.index(b.source) if b.source in COST_PRIORITY else 99, -b.id))
+                out.append((f, best))
+            elif other:
+                alone[f.date].append(min((b.date for b in other), key=lambda x: abs((x - f.date).days)))
+        for d, ds in alone.items():
+            self.skip(f"Склад: инвентаризация {d:%d.%m.%Y} не сверена с остатками по учёту, они есть только на {min(ds, key=lambda x: abs((x - d).days)):%d.%m.%Y}. Загрузите остатки на день инвентаризации.")
         return out
 
     def _flow(self) -> dict[tuple[str, str | None], dict[str, Any]]:
@@ -320,14 +355,24 @@ class Detectors:
                 continue
             fl[k] = {"d1": ds[0], "d2": ds[-1], "name": rs[0].item, "unit": k[1], "open": [r for r in rs if r.date == ds[0]],
                      "close": [r for r in rs if r.date == ds[-1]], "in": [], "off": [], "sold": []}
+        by_name = {k[0]: v for k, v in fl.items()}
         have_receipts = bool(self.led.of("receipt"))
         for kind, slot in (("receipt" if have_receipts else "purchase", "in"), ("writeoff", "off"), ("sale", "sold")):
-            for r in (self.led.primary(kind) if kind != "receipt" else self.led.of("receipt")):
+            for r in ({"receipt": self.led.of("receipt"), "sale": self.led.sold_items()}.get(kind) or self.led.primary(kind)):
                 k = (norm_name(r.item), base_unit(r.unit)[0])
-                f = fl.get(k) or (next((v for kk, v in fl.items() if kk[0] == k[0]), None) if r.unit is None else None)
+                f = fl.get(k) or (by_name.get(k[0]) if r.unit is None else None)
                 if f and r.qty is not None and r.date and f["d1"] < r.date <= f["d2"]:
                     f[slot].append(r)
         return fl
+
+    def _sales_known(self, d1: date, d2: date) -> bool:
+        """Sales by goods cover the time between two counts. Otherwise missing sales would look like missing goods."""
+        rows = self.led.sold_items()
+        daily, whole = {r.date for r in rows if not r.whole and d1 < r.date <= d2}, {month_key(r.date) for r in rows if r.whole}
+        if daily and min(daily) <= d1 + timedelta(days=5) and max(daily) >= d2 - timedelta(days=5):
+            return True
+        first = d1 + timedelta(days=1)  # monthly sums fit only when both counts stand at the edges of months
+        return first.day == 1 and (d2 + timedelta(days=1)).day == 1 and set(month_range(first, d2)) <= whole | {month_key(d) for d in daily}
 
     @staticmethod
     def _q(rows: list[Row]) -> Decimal:
@@ -342,9 +387,11 @@ class Detectors:
             return self.skip("Склад: нужны две инвентаризации с разными датами, чтобы сверить движение товара.")
         in_recipes = {norm_name(r.item) for r in self.led.of("recipe")}
         out = []
+        if not all(self._sales_known(a, b) for a, b in {(f["d1"], f["d2"]) for f in flow.values()}):
+            return self.skip("Склад: продажи по товарам есть не за всё время между инвентаризациями, движение товара сверить нельзя.")
         for k, f in flow.items():
             self.use("Движение товара", f["open"], f["in"], f["off"], f["sold"], f["close"])
-            if k[0] in in_recipes or not (f["sold"] or f["in"]) or k not in prices or not f["sold"]:
+            if k[0] in in_recipes or k not in prices or not f["sold"]:
                 continue
             exp = self._q(f["open"]) + self._q(f["in"]) - self._q(f["off"]) - self._q(f["sold"])
             diff, p = exp - self._q(f["close"]), prices[k]
@@ -401,7 +448,7 @@ class Detectors:
         return out
 
     def foodcost(self) -> list[Draft]:
-        rec, sales = self.recipes(), self.led.primary("sale")
+        rec, sales = self.recipes(), self.led.sold_items()
         rows = self.led.of("recipe")
         self.use("Проверка техкарт", rows)
         if not rec:
@@ -475,6 +522,8 @@ class Detectors:
         flow, prices = self._flow(), self.avg_price()
         if not flow:
             return self.skip("Перерасход: нужны две инвентаризации, чтобы посчитать фактический расход продуктов.")
+        if not all(self._sales_known(a, b) for a, b in {(f["d1"], f["d2"]) for f in flow.values()}):
+            return self.skip("Перерасход: продажи блюд есть не за всё время между инвентаризациями, норму расхода посчитать нельзя.")
         sold = by([s for s in sales if s.item and s.qty and s.date], lambda r: norm_name(r.item))
         out = []
         for k, f in flow.items():
@@ -669,6 +718,11 @@ class Detectors:
         if not rows:
             return self.skip("Продажи: данных о выручке нет.")
         out = []
+        if whole := [r for r in rows if r.whole]:
+            self.skip("Продажи: за " + ", ".join(month_name(k) for k in sorted(by_month(whole))) + " есть только сумма за месяц, дни проверить нельзя.")
+            rows = [r for r in rows if not r.whole]
+        if not rows:
+            return self._trend(whole)
         day = {d: total(rs) for d, rs in by(rows, lambda r: r.date).items()}
         first, last = min(day), max(day)
         cal = [first + timedelta(days=i) for i in range((last - first).days + 1)]
@@ -693,17 +747,22 @@ class Detectors:
                              "; ".join(f"{d:%d.%m} — {m(day[d])} при обычных {m(median(week[d.weekday()]))}" for d in low[:6]) + ".",
                              f"выручка дня < {self.t('low_day_ratio')} × медиана того же дня недели", None, low[0], [], ids(lr, limit=200), "mid", 0.55,
                              ["погода, праздник, ремонт", "часть чеков не выгружена"], ["Сравнить с Z-отчётом и посещаемостью за эти дни"]))
-        ms = by(rows, lambda r: month_key(r.date))
-        full = [k for k in sorted(ms) if len({r.date for r in ms[k]}) >= 20]
-        if len(full) >= 3:
-            avg = {k: total(ms[k]) / len({r.date for r in ms[k]}) for k in full}
-            prev = sum((avg[k] for k in full[:-1]), D0) / (len(full) - 1)
-            ch = avg[full[-1]] / prev * 100 - 100
-            if ch < -10:
-                out.append(Draft("SAL-03", "deviation", f"Выручка снизилась на {-ch:.0f}%", f"Средняя за день, {month_name(full[-1])}: {m(avg[full[-1]].quantize(Decimal(1)))}, раньше {m(prev.quantize(Decimal(1)))}.",
-                                 f"{m(avg[full[-1]].quantize(Decimal(1)))} ÷ {m(prev.quantize(Decimal(1)))} − 1 = {ch:.0f}%", None, None, [], [], "high", 0.8, ["сезонность"],
-                                 ["Сравнить с тем же месяцем прошлого года", "Проверить число гостей и средний чек"]))
-        return out
+        return out + self._trend(rows + whole)
+
+    def _trend(self, rows: list[Row]) -> list[Draft]:
+        ms = by_month(rows)
+        days = {k: len({r.date for r in rs}) if not any(r.whole for r in rs) else (rs[0].date.replace(day=28) + timedelta(days=4)).replace(day=1).toordinal() - rs[0].date.replace(day=1).toordinal()
+                for k, rs in ms.items()}
+        full = [k for k in sorted(ms) if days[k] >= 20]
+        if len(full) < 3:
+            return []
+        avg = {k: total(ms[k]) / days[k] for k in full}
+        prev = sum((avg[k] for k in full[:-1]), D0) / (len(full) - 1)
+        if not prev or (ch := avg[full[-1]] / prev * 100 - 100) >= -10:
+            return []
+        a, b = m(avg[full[-1]].quantize(Decimal(1))), m(prev.quantize(Decimal(1)))
+        return [Draft("SAL-03", "deviation", f"Выручка снизилась на {-ch:.0f}%", f"Средняя за день, {month_name(full[-1])}: {a}, раньше {b}.", f"{a} ÷ {b} − 1 = {ch:.0f}%", None, None, [], [], "high", 0.8,
+                      ["сезонность"], ["Сравнить с тем же месяцем прошлого года", "Проверить число гостей и средний чек"])]
 
     # ------------------------------------------------------------------ fraud
     def fraud(self, earlier: list[dict[str, Any]] | None = None) -> list[Draft]:
@@ -787,7 +846,7 @@ class Detectors:
 
     # ------------------------------------------------------------- accounting
     def accounting(self) -> list[Draft]:
-        out = self._mgmt_vs_books() + self._card_vs_bank() + self._bank_out() + self._debts()
+        out = self._mgmt_vs_books() + self._monthly_reports() + self._accounts() + self._card_vs_bank() + self._bank_out() + self._debts()
         num = paper.numbering([r for r in self.led.rows if r.kind in ("sale", "expense", "cash_in", "cash_out", "writeoff")])
         self.use("Проверка нумерации", [])
         for g in num["missing"]:
@@ -798,7 +857,7 @@ class Detectors:
         return out
 
     def _mgmt_vs_books(self) -> list[Draft]:
-        books = [r for r in self.led.of("sale") if r.source == "1c" and r.date and r.amount is not None]
+        books = self.led.only("1c").primary("sale")
         mg = [r for r in self.led.primary("sale") if r.source != "1c"]
         if not books or not mg:
             alt = [r for r in self.led.of("sale") if r.source in ("iiko", "pos", "paper", "file") and r.date]
@@ -815,6 +874,72 @@ class Detectors:
                 out.append(Draft("ACC-01", "deviation", f"Управленческий и бухгалтерский учёт расходятся: {month_name(k)}", f"Управленческая выручка {m(a)}, в 1С {m(b)}.", f"{m(a)} − {m(b)} = {m(a - b)}",
                                  abs(a - b), max(r.date for r in rs), [term("управленческий учёт", rs), term("1С", bm[k], -1)], ids(rs, bm[k]), "high", 0.8,
                                  ["выручка отражена в другом месяце", "НДС учтён по-разному"], ["Сверить с бухгалтером и налоговой отчётностью"]))
+        return out
+
+    def _monthly_reports(self) -> list[Draft]:
+        """A report for the whole month against the daily records of the same month."""
+        daily = by_month([r for r in self.led.primary("sale") if not r.whole and r.kind == "sale"])
+        whole = by([r for r in self.led.of("sale") if r.whole and r.date and r.amount is not None and r.source != "1c"], lambda r: (month_key(r.date), r.document_id))
+        out = []
+        for (k, _), rs in whole.items():
+            if k not in daily or len({r.date for r in daily[k]}) < 20 or {r.branch for r in rs} - {r.branch for r in daily[k]} - {None}:
+                continue
+            a, b = total(rs), total(daily[k])
+            if abs(a - b) > max(a, b) * self.t("source_diff_pct") / 100:
+                out.append(Draft("ACC-07", "deviation", f"Отчёт за {month_name(k)} расходится с ежедневными записями", f"В отчёте за месяц выручка {m(a)}, по дням записано {m(b)}.", f"{m(a)} − {m(b)} = {m(a - b)}", abs(a - b),
+                                 rs[0].date, [term("отчёт за месяц", rs), term("записи по дням", daily[k], -1)], ids(rs, daily[k]), "mid", 0.75, ["в отчёт включены предоплаты или другие поступления", "часть дней не выгружена"],
+                                 ["Спросить, по каким документам составлен отчёт за месяц"]))
+        return out
+
+    def _accounts(self) -> list[Draft]:
+        """Trial balance of the accountant against the records of the business."""
+        led, out = self.led, []
+        docs = by(led.of("acc_debit", "acc_credit", "acc_end"), lambda r: r.document_id)
+        for rows in docs.values():
+            self.use("Сверка с оборотно-сальдовой ведомостью", rows)
+            p = re.search(r"Период (\S+)–(\S+)", rows[0].text or "")
+            d1, d2 = (parse_date(p[1]), parse_date(p[2])) if p else (None, None)
+            if not d1 or not d2:
+                continue
+            of = {(role, kind): [r for r in rows if r.kind == kind and tx.account_role(r.doc_number) == role]
+                  for role in ("revenue", "expense", "receivable", "payable", "stock", "cash", "bank") for kind in ("acc_debit", "acc_credit", "acc_end")}
+            months = set(month_range(d1, d2))
+
+            def inside(rs: list[Row], a: date = d1, b: date = d2) -> list[Row]:
+                return [r for r in rs if r.date and a <= r.date <= b and r.amount is not None]
+
+            def compare(rule: str, what: str, books: list[Row], own: list[tuple[list[Row], int]], sign: int, own_name: str, alt: list[str], check: str, floor: Decimal = D0) -> None:
+                if not books or not any(rs for rs, _ in own):
+                    return
+                a, b = (total(books) or D0) * sign, sum(((total(rs) or D0) * k for rs, k in own), D0)
+                if abs(a - b) <= max(abs(a), abs(b)) * self.t("source_diff_pct") / 100 or abs(a - b) <= max(floor, self.t("cash_tolerance")):
+                    return
+                span = f"{d1:%d.%m}–{d2:%d.%m.%Y}"
+                acc = ", ".join(sorted({r.doc_number or "" for r in books}))
+                out.append(Draft(rule, "deviation", f"{what}: бухгалтерия и {own_name} расходятся, {span}", f"По счёту {acc} — {m(a)}, {own_name} — {m(b)}.", f"{m(a)} − {m(b)} = {m(a - b)}", abs(a - b), d2,
+                                 [term(f"счёт {acc}", books, sign), *(term(own_name, rs, -k) for rs, k in own if rs)], ids(books, *(rs for rs, _ in own)), "high" if rule == "ACC-08" else "mid", 0.7, alt, [check]))
+
+            sales = inside([r for r in led.primary("sale") if r.kind == "sale"])
+            if months <= set(by_month(sales)):
+                compare("ACC-08", "Выручка", of["revenue", "acc_credit"], [(sales, 1), (inside(led.primary("refund")), -1)], 1, "управленческий учёт",
+                        ["в бухгалтерии выручка без НДС", "часть продаж проведена другим месяцем или другой организацией"], "Сверить с бухгалтером, какие продажи не проведены")
+            elif of["revenue", "acc_credit"]:
+                self.skip("Бухгалтерия: управленческой выручки за весь период ведомости нет, счёт доходов не сверен.")
+            costs = inside([r for r in led.primary("expense") if r.category not in tx.NON_OPERATING] + led.primary("payroll"))
+            if months <= set(by_month(costs)):
+                compare("ACC-09", "Расходы", of["expense", "acc_debit"], [(costs, 1)], 1, "управленческий учёт", ["амортизация и налоги начислены, но не оплачены", "расходы оплачены наличными без документов"],
+                        "Сравнить расходы по статьям с бухгалтером")
+            for role, kind, name in (("receivable", "receivable", "Долги покупателей"), ("payable", "payable", "Долги поставщикам")):
+                rs = [r for r in led.latest_debts(kind) if r.date and abs((r.date - d2).days) <= 5]
+                compare("ACC-10", name, of[role, "acc_end"], [(rs, 1)], 1 if role == "receivable" else -1, "список долгов", ["в список вошли не все контрагенты"], "Сделать акты сверки с крупнейшими контрагентами")
+            fact = [r for r in led.of("stock_fact") if r.date and abs((r.date - d2).days) <= 1 and r.amount is not None]
+            compare("ACC-11", "Товар на складе", of["stock", "acc_end"], [(fact, 1)], 1, "инвентаризация", ["в инвентаризации посчитаны не все группы товара"], "Провести инвентаризацию по всем позициям счёта")
+            desk = [r for r in led.of("cash_close") if r.date == d2 and r.amount is not None]
+            compare("ACC-12", "Касса на конец периода", of["cash", "acc_end"], [(desk, 1)], 1, "кассовый отчёт", ["деньги в пути", "несколько касс"], "Пересчитать наличные и сверить с кассовой книгой")
+            bank_in, bank_out = inside(led.of("bank_in")), inside(led.of("bank_out"))
+            if months <= set(by_month(bank_in + bank_out)):
+                compare("ACC-13", "Поступления на счёт", of["bank", "acc_debit"], [(bank_in, 1)], 1, "выписка банка", ["загружены выписки не по всем счетам"], "Загрузить выписки по всем счетам")
+                compare("ACC-13", "Платежи со счёта", of["bank", "acc_credit"], [(bank_out, 1)], 1, "выписка банка", ["загружены выписки не по всем счетам"], "Загрузить выписки по всем счетам")
         return out
 
     def _card_vs_bank(self) -> list[Draft]:
