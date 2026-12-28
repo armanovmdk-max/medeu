@@ -104,7 +104,7 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
 
     @app.get("/api/health")
     def health() -> dict:
-        return {"ok": True, "version": __version__}
+        return {"ok": True, "app": "ai-audit", "version": __version__}
 
     for r in (account.router, business.router, documents.router, audits.router, system.router):
         app.include_router(r)

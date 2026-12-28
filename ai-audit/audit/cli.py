@@ -5,7 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
+import os
+import socket
 import sys
+import threading
+import time
+import urllib.request
+import webbrowser
 
 from sqlalchemy import select
 
@@ -20,15 +27,65 @@ def _db() -> None:
     session.create_schema()
 
 
-def serve(_: argparse.Namespace) -> int:
+def serve(_: argparse.Namespace, port: int | None = None) -> int:
     import uvicorn
 
     s = get_settings()
+    port = port or s.port
     if s.host not in ("127.0.0.1", "localhost", "::1") and not s.cookie_secure:
         print("Внимание: сервер открыт для сети без HTTPS. Поставьте перед ним HTTPS-прокси и включите AUDIT_COOKIE_SECURE=true.")
-    print(f"AI Audit Command Center: http://{s.host}:{s.port}")
-    uvicorn.run("audit.api.app:create_app", factory=True, host=s.host, port=s.port, log_level="warning", access_log=False, timeout_graceful_shutdown=5, server_header=False, proxy_headers=False)
+    print(f"AI Audit Command Center: http://{s.host}:{port}")
+    uvicorn.run("audit.api.app:create_app", factory=True, host=s.host, port=port, log_level="warning", access_log=False, timeout_graceful_shutdown=5, server_header=False, proxy_headers=False)
     return 0
+
+
+def _ours(url: str) -> bool:
+    """Does our program answer at this address?"""
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"{url}/api/health", timeout=3) as r:
+            return json.load(r).get("app") == "ai-audit"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _free(port: int) -> bool:
+    with socket.socket() as x:
+        if os.name != "nt":  # there the option would allow a port that is in use
+            x.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            x.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def start(a: argparse.Namespace) -> int:
+    """For a double click: open the running program or start it, then show it in the browser."""
+    first = get_settings().port
+    ports = range(first, first + 10)
+    busy = [p for p in ports if not _free(p)]
+    show = (lambda url: None) if a.no_browser else webbrowser.open
+    for p in busy:
+        if _ours(url := f"http://127.0.0.1:{p}"):
+            print(f"Программа уже работает: {url}")
+            show(url)
+            return 0
+    port = next((p for p in ports if p not in busy), None)
+    if port is None:
+        print(f"Порты {first}–{first + 9} заняты другими программами. Задайте другой AUDIT_PORT в файле .env.")
+        return 1
+    url = f"http://127.0.0.1:{port}"
+
+    def wait() -> None:
+        for _ in range(240):
+            if _ours(url):
+                print("Готово. Не закрывайте это окно, пока работаете. Чтобы остановить программу, закройте его.", flush=True)
+                show(url)
+                return
+            time.sleep(0.25)
+
+    threading.Thread(target=wait, daemon=True).start()
+    return serve(a, port)
 
 
 def create_user(a: argparse.Namespace) -> int:
@@ -111,6 +168,9 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m audit", description="AI Audit Command Center")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("serve", help="запустить сервер").set_defaults(fn=serve)
+    x = sub.add_parser("start", help="запустить и открыть в браузере")
+    x.add_argument("--no-browser", action="store_true")
+    x.set_defaults(fn=start)
     x = sub.add_parser("create-user", help="создать пользователя или сменить пароль")
     x.add_argument("login")
     x.add_argument("--role", choices=list(security.ROLES), default="admin")

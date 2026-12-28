@@ -1,12 +1,17 @@
 """The server as the user starts it: `python -m audit serve`."""
 
 import json
+import os
+import re
+import socket
+import subprocess
+import sys
 import threading
 import time
 
 import httpx
 
-from tests.server import running
+from tests.server import ROOT, running
 
 
 def _read(url, cookies, got, stop, after=0):
@@ -70,3 +75,31 @@ def _quiet(fn, *a):
         fn(*a)
     except httpx.HTTPError:
         pass
+
+
+def test_double_click_starts_once(tmp_path):
+    """`start` opens the running program, and takes the next port when another program holds the usual one."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AUDIT_", "ANTHROPIC_"))} | {"AUDIT_DATA_DIR": str(tmp_path / "data"), "AUDIT_BACKUP_HOURS": "0", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        cmd = [sys.executable, "-m", "audit", "start", "--no-browser"]
+        env["AUDIT_PORT"] = str(port)
+        with (tmp_path / "out.txt").open("wb") as log:
+            p = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log)
+            try:
+                out = ""
+                for _ in range(300):
+                    out = (tmp_path / "out.txt").read_text(encoding="utf-8")
+                    if "Готово" in out or p.poll() is not None:
+                        break
+                    time.sleep(0.1)
+                assert "Готово" in out, out
+                url = re.search(r"http://127\.0\.0\.1:(\d+)", out)
+                assert int(url[1]) > port and httpx.get(f"{url[0]}/api/health", trust_env=False).json()["app"] == "ai-audit"
+                again = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                assert again.returncode == 0 and f"уже работает: {url[0]}" in again.stdout
+            finally:
+                p.terminate()
+                p.wait(20)
