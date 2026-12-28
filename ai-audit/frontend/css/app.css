@@ -21,7 +21,7 @@ h3 { font-size: 15px; font-weight: 650; text-wrap: balance; }
 h4 { font-size: 13px; font-weight: 600; color: var(--t2); margin: 10px 0 4px; }
 small { font-size: 12.5px; color: var(--t3); }
 a { color: #7bb8fb; text-decoration-color: rgb(123 184 251 / 35%); text-underline-offset: 3px; }
-a:hover { text-decoration-color: currentcolor; }
+a:hover { text-decoration-color: currentcolor; } #claude a { text-decoration: none; border-radius: 6px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--run); outline-offset: 2px; }
 code, pre { font: 13px/1.5 "Cascadia Mono", "SF Mono", Consolas, ui-monospace, monospace; }
@@ -48,7 +48,7 @@ code, pre { font: 13px/1.5 "Cascadia Mono", "SF Mono", Consolas, ui-monospace, m
 .top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 26px; background: rgb(12 15 18 / 92%); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
 .mpick { display: none; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--t3); } .dot.on { background: var(--good); }
-.demo { display: flex; gap: 10px; align-items: center; padding: 7px 26px; font-size: 13.5px; background: #2b2207; color: #ffdf94; border-bottom: 1px solid #55430c; } .demo b, .note > b:first-child { background: var(--warn); color: #221900; padding: 1px 8px; border-radius: 5px; font-size: 12px; letter-spacing: .04em; }
+.demo { display: flex; gap: 10px; align-items: center; padding: 7px 26px; font-size: 13.5px; background: #2b2207; color: #ffdf94; border-bottom: 1px solid #55430c; } .demo b, .note > b:first-child { flex: none; background: var(--warn); color: #221900; padding: 1px 8px; border-radius: 5px; font-size: 12px; letter-spacing: .04em; }
 #main:focus { outline: 0; } main#main:not(.center) { padding: 20px 26px 60px; } .view { display: grid; gap: 16px; } .view > * { min-width: 0; }
 .tabs { display: none; }
 

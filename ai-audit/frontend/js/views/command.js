@@ -1,5 +1,5 @@
 // Live command center. Everything on the screen comes from the database and the event stream.
-import { h, s, fill, api, post, state, icon, button, badge, status, STATUS, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, panel, facts, label, toast, ask, check, field, download, empty, period } from '../core.js';
+import { h, s, fill, api, post, state, icon, button, badge, status, STATUS, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, panel, facts, label, toast, ask, check, field, download, empty, period, WEB } from '../core.js';
 import { uploadDialog } from './documents.js';
 import { showFinding, MANY } from './investigations.js';
 
@@ -51,7 +51,7 @@ export default async function command({ signal, biz }) {
     const claude = state.claude?.problem ?? audit?.claude.problem, busy = (audit?.tasks || []).filter((t) => t.status === 'running').length;
     core.classList.toggle('busy', busy > 0 || docs.some((d) => d.status === 'processing')); core.classList.toggle('off', Boolean(claude));
     coreText.textContent = claude ? 'не подключён' : busy ? `работает: ${plural(busy, 'задача', 'задачи', 'задач')}` : 'готов к работе';
-    coreSub.textContent = claude ? 'считает только программа' : audit?.claude.calls ? `${plural(audit.claude.calls, 'запрос', 'запроса', 'запросов')} · ${num(audit.claude.cost_usd, 2)} $` : state.claude?.model || '';
+    coreSub.textContent = claude ? 'считает только программа' : audit?.claude.calls ? `${plural(audit.claude.calls, 'запрос', 'запроса', 'запросов')}${WEB ? '' : ` · ${num(audit.claude.cost_usd, 2)} $`}` : WEB ? 'ваш аккаунт claude.ai' : state.claude?.model || '';
     core.title = claude || 'Настройки Claude';
     for (const a of state.dict.agents) {
       const t = taskOf(a.id), el = nodes[a.id], [text, tone] = STATUS[t?.status || 'pending'];
@@ -148,7 +148,7 @@ export default async function command({ signal, biz }) {
 
 export function taskView(t, audit, act) {
   const r = t.result || {}, ai = t.ai || {}, open = ['pending', 'running', 'paused'].includes(t.status);
-  const aiText = { ok: `Claude: ${plural(ai.calls || 0, 'запрос', 'запроса', 'запросов')}, ${num(ai.cost_usd, 3)} $`, off: `Без Claude. ${ai.reason || ''}`, error: `Claude не ответил: ${ai.reason || ''}` }[ai.status];
+  const aiText = { ok: `Claude: ${plural(ai.calls || 0, 'запрос', 'запроса', 'запросов')}${WEB ? '' : `, ${num(ai.cost_usd, 3)} $`}`, off: `Без Claude. ${ai.reason || ''}`, error: `Claude не ответил: ${ai.reason || ''}` }[ai.status];
   return h('article', { class: 'task' }, h('header', null, h('h3', null, t.title), status(t.status)), t.step && h('p', null, t.step), t.summary && h('p', null, t.summary), t.error && h('p', { class: 'err' }, t.error),
     facts(['Записей обработано', num(t.records)], ['Документов', t.document_list.length], ['Карточек', t.findings], ['Время', dur(t.ms)], ['Попыток', t.attempts > 1 && t.attempts]),
     aiText && h('p', { class: 'mute' }, aiText), ai.unverified?.length > 0 && h('p', { class: 'note warn' }, icon('warn'), `В тексте Claude есть числа, которых нет в данных: ${ai.unverified.join(', ')}. Не используйте их.`),

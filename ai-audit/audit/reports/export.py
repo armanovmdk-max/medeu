@@ -89,7 +89,7 @@ def to_pdf(d: dict[str, Any]) -> bytes:
         story += [P("Приложение 2. Снятые карточки", h2), grid_table(["Карточка", "Название", "Почему снята"], [[w["number"], w["title"], w["why"]] for w in d["withdrawn"]])]
     story += [P("Приложение 3. Контрольные суммы оригиналов", h2), grid_table(["Документ", "SHA-256"], [[x["name"], x["sha256"]] for x in d["documents"]])]
     ai = d.get("ai") or {}
-    story += [Spacer(1, 8), P(f"Запросов к Claude: {ai.get('calls', 0)}, стоимость {ai.get('cost_usd', 0):.2f} $." if ai.get("calls") else "Claude при подготовке отчёта не использовался: все выводы сделаны расчётом.", note)]
+    story += [Spacer(1, 8), P((f"Запросов к Claude: {ai['calls']}" + (f", стоимость {ai['cost_usd']:.2f} $." if ai.get("priced", True) else " через аккаунт claude.ai. Их цена не измеряется.")) if ai.get("calls") else "Claude при подготовке отчёта не использовался: все выводы сделаны расчётом.", note)]
 
     def page(c: Any, doc: Any) -> None:
         c.saveState()

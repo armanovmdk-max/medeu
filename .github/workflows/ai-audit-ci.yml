@@ -35,7 +35,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt ruff
       - name: Lint
-        run: ruff check audit tests
+        run: ruff check audit tests web
       - name: Tests (Claude, 1C and iiko are replaced by local emulators)
         run: python -m pytest -n 4 -rs
 
@@ -61,7 +61,7 @@ jobs:
           pip install -r requirements.txt
           npm install -g playwright@1
           playwright install --with-deps chromium
-      - name: Every section and button, desktop and phone
+      - name: Every section and button, desktop and phone; the browser edition counts like the program
         run: python -m pytest -m ui -o addopts="" -s -rs
 
   start:
