@@ -39,8 +39,8 @@ COLUMN_RULES: list[tuple[str, str]] = [
     ("skip", r"^(№ ?п/?п|п/п|№|n|no|#|код|артикул|штрих.?код|barcode|ставка ндс)$|%|процент|^доля|наценк|марж|рентаб|прибыл|средн\w* чек|^должност|^организац|^юр"
              r"|\b(бин|иин|инн|кпп|иик|бик|кнп|кбе|снилс)\b|^(сумма |в том числе |в т\.? ?ч\.? )?ндс\b|номенклатурный номер"),
     ("indicator", r"^показа-? ?тели$"),
-    ("open_balance", r"остат\w* на начал|входящ\w* остат|нач\w*\.? остат|^на начало|остаток утр|сальдо (на )?нач"),
-    ("close_balance", r"остат\w* на конец|исходящ\w* остат|кон\w*\.? остат|^на конец|остаток веч|остаток в кассе|сальдо (на )?кон"),
+    ("open_balance", r"^утро$|(долг\w*|задолж\w*|остат\w*) на нач|входящ\w* остат|нач\w*\.? остат|^на начало|остаток утр|сальдо (на )?нач"),
+    ("close_balance", r"^вечер$|(долг\w*|задолж\w*|остат\w*) на кон|исходящ\w* остат|кон\w*\.? остат|^на конец|остаток веч|остаток в кассе|сальдо (на )?кон"),
     ("deposit", r"инкасс|сдан\w* в банк"),
     ("due", r"срок (оплат|погаш)|оплатить до|due"),
     ("receivable", r"дебитор|нам должн|долг покуп"),
@@ -60,12 +60,12 @@ COLUMN_RULES: list[tuple[str, str]] = [
     ("cost", r"себестоим|cost"),
     ("time", r"^время|^time|время (открыт|закрыт|операц)"),
     ("event", r"^(событи|действи)|(тип|вид|название|наименование) (событ|действ)|^event|^action"),
-    ("op", r"(тип|вид) (операц|документ|движен)|^операция|^тип$"),
+    ("op", r"(тип|вид) (операц|документ|движен)|^операция|^тип$|^статус|^отмен[её]н|^удал[её]н"),
     ("doc_number", r"(№|номер|\bn)\s*(док|накл|чек|счет|заказ|плат|техкарт)|^(документ|накладная|чек|заказ|receipt|invoice|номер)$|number"),
     ("date", r"^дата|^date|^день( |$)|учетный день|^период|^күні|^месяц$|^число$"),
     ("dish", r"^блюдо|^изделие|готов\w* (блюд|продук)|техкарта"),
     ("ingredient", r"ингредиент|состав|продукт в составе"),
-    ("counterparty", r"поставщик|контрагент|покупател|клиент|плательщик|получател|отправител|корреспонд|бенефициар|жеткізуші|supplier|vendor|customer|counterparty|должник"),
+    ("counterparty", r"поставщик|контрагент|кому (мы )?должн|кто (нам )?должен|^должник|^кредитор$|^дебитор$|покупател|клиент|плательщик|получател|отправител|корреспонд|бенефициар|жеткізуші|supplier|vendor|customer|counterparty|должник"),
     ("employee", r"сотрудник|официант|кассир|работник|^фио|ф\.и\.о|бармен|продавец|повар|менеджер|мастер|employee|cashier|waiter"),
     ("branch", r"подразделен|филиал|торгов\w* (точк|предпр)|ресторан|заведени|магазин|^точка|branch|department|^склад"),
     ("unit", r"ед\.? ?изм|единиц|^ед\.?$|unit"),
@@ -73,19 +73,19 @@ COLUMN_RULES: list[tuple[str, str]] = [
     ("guests", r"гост|посетит|guests|кол\w* чел"),
     ("qty", r"кол-?во|колич|кол\.|саны|qty|quantity"),
     ("price", r"цена|бағасы|price|тариф"),
-    ("pay_cash", r"^(сумма |оплата |оплачено |выручка |в т\.? ?ч\.? )*(нал\.?|наличн\w*|cash)( деньг\w*| расчет)?$"),
+    ("pay_cash", r"^(сумма |оплата |оплачено |выручка |в т\.? ?ч\.? )*(нал\.?|наличн\w*|наличка|cash)( деньг\w*| расчет)?$"),
     ("pay_card", r"^(сумма |оплата |оплачено |выручка |в т\.? ?ч\.? |по )*(безнал\w*|(банк\w* )?карт\w*|(pos-?)?терминал\w*|эквайринг|visa.*|card)( расчет)?$"),
     ("pay_transfer", r"^(сумма |оплата |оплачено |выручка |в т\.? ?ч\.? )*(kaspi.*|каспи.*|halyk.*|qr.*|перевод\w*|онлайн)$"),
     ("income", r"^приход|^доход|поступл|^кредит|зачислен|кіріс"),
     ("outcome", r"^расход|^дебет|списан|выплат\w* сумм|шығыс"),
-    ("amount", r"сумма|сомасы|выручка|стоимост|итого|всего|начислен|выплачен|к оплате|к выдаче|оборот|^(наш |их |остаток )?(долг|задолж)|amount|total|\bsum\b"),
-    ("text", r"коммент|назначен|описан|основан|причин|примечан|содержан|детали|наименование (расход|операц)|за что|comment"),
+    ("amount", r"сумма|сомасы|выручка|стоимост|итого|всего|начислен|выплачен|к оплате|к выдаче|оборот|^сколько$|^(наш |их |остаток )?(долг|задолж)|amount|total|\bsum\b"),
+    ("text", r"^(на что|куда|кому и за что)$|коммент|назначен|описан|основан|причин|примечан|содержан|детали|наименование (расход|операц)|за что|comment"),
     ("item", r"номенклатур|товар|наименован|атауы|продукт|материал|услуг|позиц|item|product|^name"),
 ]
 _COMPILED = [(f, re.compile(rx)) for f, rx in COLUMN_RULES]
 # several columns fit one field: which of them is meant
 _BETTER = {"amount": r"с ндс|со скидк|с учетом скид", "qty": r"отпущ|принят|фактич|продан", "counterparty": r"поставщик|получател.*отправ|контрагент"}
-_WORSE = {"amount": r"без ндс|без скид|^долг|задолж", "cost": r"без ндс", "date": r"оплат|создан|изменен", "price": r"без ндс"}
+_WORSE = {"op": r"^статус", "amount": r"без ндс|без скид|^долг|задолж", "cost": r"без ндс", "date": r"оплат|создан|изменен", "price": r"без ндс"}
 FIELD_LABELS = {
     "skip": "— не использовать —", "date": "Дата", "time": "Время", "doc_number": "Номер документа", "op": "Тип операции", "event": "Событие / действие",
     "item": "Товар / наименование", "dish": "Блюдо", "ingredient": "Ингредиент", "category": "Категория / статья",
@@ -95,7 +95,7 @@ FIELD_LABELS = {
     "pay_card": "Оплачено картой", "pay_transfer": "Оплачено переводом (Kaspi, QR)", "guests": "Гости", "hours": "Часы",
     "norm": "Норма расхода", "book_qty": "Остаток по учёту", "fact_qty": "Остаток факт", "balance_qty": "Остаток", "open_balance": "Остаток на начало",
     "close_balance": "Остаток на конец", "deposit": "Инкассация", "receivable": "Нам должны", "payable": "Мы должны",
-    "due": "Срок оплаты", "text": "Комментарий / назначение", "period_sum": "Месяц или день (сумма в столбце)", "account": "Счёт учёта", "indicator": "Показатель (БУ, Кол.)",
+    "due": "Срок оплаты", "text": "Комментарий / назначение", "period_sum": "Месяц или день (сумма в столбце)", "label_sum": "Статья (название столбца)", "account": "Счёт учёта", "indicator": "Показатель (БУ, Кол.)",
     "open_debit": "Сальдо на начало: дебет", "open_credit": "Сальдо на начало: кредит", "turn_debit": "Оборот: дебет", "turn_credit": "Оборот: кредит",
     "close_debit": "Сальдо на конец: дебет", "close_credit": "Сальдо на конец: кредит",
 }
@@ -106,7 +106,7 @@ TITLE_RULES: list[tuple[str, str]] = [
     ("refunds", r"возврат"), ("voids", r"отмен|удален\w* (блюд|позиц)|сторно"), ("discounts", r"скидк"),
     ("writeoffs", r"списани"), ("transfers", r"перемещен"), ("stock", r"инвентар|остатк|складск|товар\w* на склад"),
     ("receipts", r"поступлени|оприход|приемк"), ("purchases", r"накладн|закуп|приходн|поставк|purchase"),
-    ("debts", r"задолж|долг|дебитор|кредитор"), ("cash", r"кассов|касса|z-отч"),
+    ("debts", r"задолж|долг|должны|должен|должник|взаиморасч|дебитор|кредитор"), ("cash", r"кассов|касса|z-отч"),
     ("expenses", r"расход|затрат|expense"), ("sales", r"продаж|выручк|реализац|sales|чеки|меню"), ("bank", r"банк|kaspi|halyk"),
 ]
 _CASH = {"open_balance", "close_balance", "income", "outcome", "deposit", "pay_cash"}
@@ -261,7 +261,22 @@ def _map_row(heads: list[str], cells: list[Any], cap: Caption) -> dict[int, str]
         for i, f in list(out.items()):
             if f in ("amount", "hours") and i > min(periods):
                 out[i] = "skip"  # the total of the row repeats the columns
-    return out
+    return out if periods else _label_columns(heads, out)
+
+
+def _label_columns(heads: list[str], out: dict[int, str]) -> dict[int, str]:
+    """"Месяц | Выручка | Аренда | Свет | Зарплата": the name of the column is the item of income or expense."""
+    fields = set(out.values())
+    if "date" not in fields or fields & {"item", "dish", "ingredient", "employee", "counterparty", "doc_number", "event", "category", "qty", "income", "outcome", "discount", "refund", "cost"}:
+        return out
+    items = [i for i, h in enumerate(heads) if h and i not in out and (tx.classify_expense(h) or _by_label(h) in ("sale", "payroll", "purchase", "refund"))]
+    total = next((i for i, f in out.items() if f == "amount"), None)
+    what = _by_label(heads[total]) if total is not None else ""
+    if len(items) + (what == "sale") < 2 or (total is not None and what not in ("sale", "skip")):
+        return out
+    if total is not None and not fields & {"pay_cash", "pay_card", "pay_transfer"}:
+        out[total] = "label_sum" if what == "sale" else "skip"  # "Итого" repeats the columns
+    return out | dict.fromkeys(items, "label_sum")
 
 
 def caption(sheet: Sheet, header_row: int, file_name: str = "", year_hint: int | None = None) -> Caption:
@@ -295,7 +310,7 @@ def detect(sheet: Sheet, file_name: str = "", doc_type_hint: str | None = None, 
             m = _map_row(heads, row, caption(sheet, i, file_name, year_hint))
             fields = {f for f in m.values() if f != "skip"}
             filled = sum(1 for h in heads if h)
-            many = 1 if "period_sum" in fields else 0
+            many = 1 if fields & {"period_sum", "label_sum"} else 0
             score = len(fields) + (1 if fields & {"date", "amount", "qty", "period_sum"} else 0) + (0.5 * len(fields) / max(filled, 1)) + many
             finer = depth == 2 and best[1] == i and fields >= {f for f in best[2].values() if f != "skip"}  # "Количество: подлежит отпуску | отпущено"
             if len(fields) >= 2 and (score > best[0] + 0.25 or finer):
@@ -305,12 +320,14 @@ def detect(sheet: Sheet, file_name: str = "", doc_type_hint: str | None = None, 
     above = " ".join(_s(c) for r in sheet.rows[: max(top, 0)] for c in r)
     dataset = doc_type_hint if doc_type_hint in tx.DOC_TYPES and doc_type_hint not in ("unknown", "mixed", "journal") \
         else detect_dataset(set(columns.values()), [sheet.name, above, file_name],
-                            [headers[i] for f in ("amount", "outcome") for i, c in columns.items() if c == f])
+                            [headers[i] for f in ("amount", "outcome", "counterparty") for i, c in columns.items() if c == f])
     return Mapping(hrow, columns, headers, dataset, score)
 
 
 def detect_dataset(f: set[str], titles: Iterable[str], sums: Iterable[str] = ()) -> str:
     f = f - {"skip"}
+    if "label_sum" in f:
+        return "sales" if f & {"pay_cash", "pay_card", "pay_transfer"} else "journal"
     if len(f & _BALANCES) >= 2:
         return "osv"
     # columns that exist in one kind of document only
@@ -318,6 +335,9 @@ def detect_dataset(f: set[str], titles: Iterable[str], sums: Iterable[str] = ())
         return "actions"
     if f & {"item", "dish"} and f & {"open_balance", "close_balance"}:
         return "stock"
+    titles = [_s(t).lower().replace("_", " ").replace("ё", "е") for t in titles]
+    if "counterparty" in f and "date" not in f and f & {"open_balance", "close_balance"} and not any(re.search(r"касс|банк", t) for t in titles):
+        return "debts"  # settlements with partners for a period, not a cash book
     if {"open_balance", "close_balance"} <= f or ("deposit" in f and "close_balance" in f):
         return "cash"
     if "ingredient" in f and ("dish" in f or "norm" in f):
@@ -326,8 +346,7 @@ def detect_dataset(f: set[str], titles: Iterable[str], sums: Iterable[str] = ())
         return "stock"
     if f & {"receivable", "payable"}:
         return "debts"
-    for t in titles:
-        low = _s(t).lower().replace("_", " ").replace("ё", "е")
+    for low in titles:
         for ds, rx in TITLE_RULES:
             if re.search(rx, low) and all(need & f for need in _NEEDS.get(ds, ())):
                 return ds
@@ -404,7 +423,8 @@ class _Import:
         self.sh, self.m, self.branch, self.exact, self.out = sheet, m, branch, exact, Imported()
         self.cap = caption(sheet, m.header_row, file_name, year_hint)
         self.year = year_hint or self.cap.year
-        self.col = {f: i for i, f in m.columns.items() if f not in ("skip", "period_sum")}
+        self.col = {f: i for i, f in m.columns.items() if f not in ("skip", "period_sum", "label_sum")}
+        self.labels = {i: m.headers[i] for i, f in m.columns.items() if f == "label_sum" and i < len(m.headers)}
         self.periods = _periods(sheet.rows[m.header_row], self.cap) if "period_sum" in m.columns.values() else {}
         self.periods = {i: d for i, d in self.periods.items() if m.columns.get(i) == "period_sum"}
         self.today = date.today() + timedelta(days=1)
@@ -542,7 +562,7 @@ class _Import:
             if _TOTAL.match(first):
                 self.base = self._base(n, None, [])
                 t = self._total_of()
-                if t is None or self.periods:
+                if t is None or self.periods or self.labels:
                     self.out.skipped += 1
                 else:
                     self.total(t, self.cell("amount"), first)
@@ -560,7 +580,12 @@ class _Import:
                 self.base["text"] = " › ".join([*(p[1] for p in parents), self.base["text"]])[:500]
             if self.periods:
                 self._across(first)
-            else:
+                continue
+            if self.labels:
+                before = self.base
+                self._by_items()
+                self.base = before
+            if not self.labels or self.col.keys() & {"pay_cash", "pay_card", "pay_transfer"}:
                 read()
         if self.bad_dates:
             self.out.problems.append(f"Лист «{self.sh.name}»: дата не распознана в {self.bad_dates} строках, они отправлены на проверку.")
@@ -627,6 +652,16 @@ class _Import:
             "text": text or " | ".join(_s(c) for c in self.row if not is_blank(c))[:500], "flags": flags, "guests": int(g) if g is not None else None}
 
     # ---------- kinds of tables ----------
+    def _by_items(self) -> None:
+        """Items across the columns: every filled cell is one operation of the row's date."""
+        for i, label in self.labels.items():
+            v = self.row[i] if i < len(self.row) else None
+            n = parse_number(v)
+            if is_blank(v) or n == 0 or (kind := _by_label(label)) == "skip":
+                continue
+            self.base = {**self.base, "text": label[:500], "category": None, "guests": None}
+            self._money(kind, n, v, {"text": label[:500]})
+
     def _across(self, first: str) -> None:
         """Months or days across the columns: every filled cell is one operation."""
         ds, label = self.m.dataset, self.base["category"] or self.base["item"] or self.base["counterparty"] or first
@@ -730,7 +765,7 @@ class _Import:
         amt = next((v for f in ("amount", "close_balance", "balance_qty") if (v := parse_number(self.cell(f))) is not None), None)
         if len(self.out.records) == before and amt:
             title = f"{self.cap.text} {self.sh.name} {self.name} {' '.join(self.m.headers)}".lower()
-            ours, theirs = re.search(r"кредитор|поставщик|мы должн|наш долг", title), re.search(r"дебитор|покупател|клиент|нам должн", title)
+            ours, theirs = re.search(r"кредитор|поставщик|мы должн|кому должн|наш долг", title), re.search(r"дебитор|покупател|клиент|нам должн|должник|кто (нам )?должен", title)
             owe = bool(ours) and not theirs
             self.guessed = self.guessed or bool(ours) == bool(theirs)
             self.signed = self.signed or amt < 0
@@ -761,11 +796,21 @@ class _Import:
         ds, base, flags = self.m.dataset, self.base, self.base["flags"]
         kind = DATASET_KIND[ds]
         op = self.raw("op").lower()
+        if op and re.match(r"отмен|удал", self.m.headers[self.col["op"]].lower()):  # a column "Отменён: да / нет"
+            op = "отмена" if op in ("да", "yes", "1", "true", "+", "истина") else "" if op in ("нет", "no", "0", "false", "-", "ложь") else op
         kind = next((k for k, rx in OP_RULES if op and re.search(rx, op)), kind)
         amt, raw_amt = self.num("amount"), self.cell("amount")
         item = base["item"] or (self.raw("dish")[:300] or None)
         over: dict[str, Any] = {"item": item}
         gross, disc = self.num("gross"), self.num("discount")
+        own = {"refunds": "refund", "discounts": "discount"}.get(ds)
+        if own and own in self.col:  # "Сумма без скидки | Скидка | Итого": the discount, not the sum of the receipt
+            amt, raw_amt = self.num(own), self.cell(own)
+            if not amt:
+                self.out.skipped += 1
+                return
+            self._money(kind, abs(amt), raw_amt, over)
+            return
         if amt is None and gross is not None and not self.raw("amount"):
             amt = gross - abs(disc or 0)
         if amt is None and base["qty"] is not None and base["price"] is not None and "amount" not in self.col:
