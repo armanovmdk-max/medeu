@@ -98,6 +98,7 @@ async function route() {
   if (!state.user) return;
   const [, biz, view = 'command', ...args] = location.hash.split('/');
   const my = ++turn;
+  state.visit = my;
   leave?.abort(); leave = new AbortController(); hideTip();
   document.querySelectorAll('dialog').forEach((d) => d.close());
   const signal = leave.signal, b = state.businesses.find((x) => x.id === Number(biz));

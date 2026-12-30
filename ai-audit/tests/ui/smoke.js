@@ -81,8 +81,23 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await shot('finding');
   await btn('Снять', dlg()).click(); await toast('Напишите причину'); step('снять карточку без причины нельзя');
   await dlg().locator('textarea').fill('Проверено по документам'); await btn('Подтвердить', dlg()).click(); await dlg().getByText('Подтверждено человеком').waitFor(); step('решение человека сохранено');
-  await dlg().locator('td a').first().click(); await p.waitForSelector('.view.document dialog, dialog .facts'); step('карточка ведёт к строке первичного документа');
+  await dlg().locator('td a').first().click(); await p.locator('dialog[aria-label^="Запись №"] .facts').waitFor(); step('карточка ведёт к строке первичного документа');
   await p.keyboard.press('Escape');
+
+  // a window still on its way belongs to the section where it was asked for
+  const late = async (url, open, away) => {
+    let free; const held = new Promise((r) => { free = r; }), asked = p.waitForRequest(url), came = p.waitForResponse(url);
+    await p.route(url, async (r) => { await held; await r.continue(); });
+    await open(); await asked; await go(away); free(); await came; await p.unroute(url); await p.waitForTimeout(400);
+    return p.locator('dialog').count();
+  };
+  const row = await p.evaluate(() => location.hash.split('/').slice(0, 4).join('/'));
+  await p.evaluate((x) => { location.hash = x; }, row); await p.locator('.view.document tbody tr.link').first().waitFor();
+  must(await late(/\/api\/records\/\d+$/, () => p.locator('.view.document tbody tr.link').first().click(), 'investigations') === 0, 'окно записи не появляется поверх другого раздела');
+  await go('command'); await p.waitForFunction(() => [...document.querySelectorAll('.view.command .btn')].some((x) => x.textContent === 'Начать аудит' && !x.disabled));
+  must(await late(/\/filters$/, () => btn('Начать аудит').click(), 'documents') === 0, 'окно аудита не появляется поверх другого раздела');
+  await p.evaluate((x) => { location.hash = x; }, row); await p.locator('.view.document tbody tr.link').first().dblclick(); await p.locator('dialog[aria-label^="Запись №"]').first().waitFor(); await p.waitForTimeout(400);
+  must(await p.locator('dialog').count() === 1, 'двойное нажатие открывает одно окно'); await p.keyboard.press('Escape');
 
   // metrics
   const sums = await p.evaluate(async () => { const get = async (u) => (await fetch(`/api${u}`)).json(), f = await get('/businesses/1/filters'), { metrics: m } = await get(`/businesses/1/metrics?from=${f.from}&to=${f.to}&step=week`); return Object.values(m).filter((x) => x.value !== null && !x.unit.match(/pct|int/)).map((x) => [x.label, String(Math.round(x.value))]); });

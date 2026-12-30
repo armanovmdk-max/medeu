@@ -1,5 +1,5 @@
 // One document: the original next to recognised rows. Corrections keep history.
-import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, select, entries, field, table, facts, panel, period, day, when, num, money, size, label, category, canEdit, toast, ask, link, go, download, plural, clock, check, picture } from '../core.js';
+import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, select, entries, field, table, facts, panel, period, day, when, num, money, size, label, category, canEdit, toast, ask, link, go, download, plural, clock, check, picture, forWindow } from '../core.js';
 
 export const KIND_CATEGORIES = (kind) => (kind === 'expense' ? state.dict.expense_categories : kind === 'sale' ? state.dict.income_categories : null);
 const who = (r) => [r.item, r.counterparty, r.employee].filter(Boolean).join(' · ') || r.text || '—';
@@ -84,7 +84,8 @@ export default async function document_({ signal, args, biz }) {
 const EDITABLE = [['kind', 'Тип записи'], ['date', 'Дата', 'date'], ['amount', 'Сумма', 'number'], ['category', 'Категория'], ['item', 'Товар или услуга'], ['qty', 'Количество', 'number'], ['unit', 'Единица'], ['price', 'Цена', 'number'], ['counterparty', 'Контрагент'], ['employee', 'Сотрудник'], ['doc_number', 'Номер документа'], ['guests', 'Гости', 'number'], ['payment', 'Способ оплаты'], ['branch', 'Подразделение']];
 
 export async function editRecord(rid, fresh, done) {
-  const r = rid ? await api(`/records/${rid}`) : { kind: 'expense', date: null, amount: null, flags: [], history: [], text: '', status: 'confirmed', ...fresh }, inputs = {}, ro = !canEdit();
+  const r = rid ? await forWindow(api(`/records/${rid}`)) : { kind: 'expense', date: null, amount: null, flags: [], history: [], text: '', status: 'confirmed', ...fresh }, inputs = {}, ro = !canEdit();
+  if (!r) return;
   for (const [k, , type] of EDITABLE) {
     inputs[k] = k === 'kind' ? select(Object.entries(state.dict.kinds), r.kind) : k === 'payment' ? select(entries(state.dict.payments, 'Не указан'), r.payment) : k === 'category' ? h('select') : h('input', { type: type || 'text', value: r[k] ?? '', step: type === 'number' ? 'any' : null });
     inputs[k].disabled = ro;

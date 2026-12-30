@@ -1,7 +1,7 @@
 // DOM, API, formats, dialogs. Text from documents only ever goes through textContent.
 /** Set by web/page.js when the program runs inside a web page: requests, events, pictures and files go through it. */
 export const WEB = globalThis.AUDIT_WEB || null;
-export const state = { user: null, dict: null, businesses: [], biz: null, claude: null };
+export const state = { user: null, dict: null, businesses: [], biz: null, claude: null, visit: 0 };
 
 const SVG = 'http://www.w3.org/2000/svg';
 function build(el, props, kids) {
@@ -182,6 +182,12 @@ export function dialog(title, body, { wide = false, drawer = false, actions = []
   document.body.append(d);
   d.showModal();
   return { el: d, close };
+}
+let wanted = 0;
+/** Loads what a window needs. Gives null when the person has gone to another section or asked for another window meanwhile: a late window must not cover something else. */
+export async function forWindow(load) {
+  const visit = state.visit, mine = ++wanted, data = await load;
+  return visit === state.visit && mine === wanted ? data : null;
 }
 export function ask(title, text, yes = 'Продолжить', kind = 'primary') {
   return new Promise((res) => {

@@ -1,5 +1,5 @@
 // Live command center. Everything on the screen comes from the database and the event stream.
-import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, isAdmin, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB, numbers } from '../core.js';
+import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, isAdmin, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB, numbers, forWindow } from '../core.js';
 import { uploadDialog } from './documents.js';
 import { showFinding, MANY } from './investigations.js';
 import { scene } from '../scene.js';
@@ -91,7 +91,9 @@ export default async function command({ signal, biz }) {
   const lookFirst = () => { if (live.playing && innerWidth <= 900 && scrollY < 5) look(); }; // only while the person has not moved the page
 
   async function startDialog() {
-    const f = await api(`/businesses/${biz.id}/filters`), from = h('input', { type: 'date', value: f.from || '' }), to = h('input', { type: 'date', value: f.to || '' });
+    const f = await forWindow(api(`/businesses/${biz.id}/filters`));
+    if (!f) return;
+    const from = h('input', { type: 'date', value: f.from || '' }), to = h('input', { type: 'date', value: f.to || '' });
     const waiting = docs.reduce((n, d) => n + d.to_review, 0), un = check('Учитывать неподтверждённые записи', { disabled: !waiting }), ai = check('Использовать Claude', { checked: !state.claude?.problem, disabled: Boolean(state.claude?.problem) });
     const branch = f.branches.map((b) => check(b, { value: b })), src = f.sources.map((x) => check(label('sources', x), { value: x, checked: true }));
     const d = dialog('Новый аудит', [h('div', { class: 'two' }, field('Начало периода', from), field('Конец периода', to)), h('fieldset', null, h('legend', null, 'Источники'), src), branch.length > 1 && h('fieldset', null, h('legend', null, 'Подразделения'), branch, h('small', null, 'Ничего не отмечено — проверяются все')),
