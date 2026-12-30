@@ -45,6 +45,7 @@ function claudeAi() {
   const file = async (n) => { await p.waitForFunction((k) => saved.length > k, n); const s = await p.evaluate(async (k) => { const b = new Uint8Array(await saved[k].data.arrayBuffer()); let x = ''; for (let i = 0; i < b.length; i += 30000) x += String.fromCharCode(...b.subarray(i, i + 30000)); return [saved[k].filename, btoa(x)]; }, n); return [s[0], Buffer.from(s[1], 'base64')]; };
 
   await p.goto(base);
+  await p.waitForFunction(() => { const v = document.querySelector('.film'); return v && !v.paused && v.currentTime > 0.05; }); step('the film plays while the program is loading');
   await btn('Открыть DEMO').click();
   await p.waitForFunction(() => location.hash.endsWith('/command'));
   const demo = (await api('/businesses'))[0].id;

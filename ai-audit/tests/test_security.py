@@ -115,5 +115,6 @@ def test_interface_does_not_depend_on_file_types_of_the_computer(server, monkeyp
     monkeypatch.setitem(mimetypes._db.types_map[True], ".js", "text/plain")
     monkeypatch.setitem(mimetypes._db.types_map[True], ".css", "text/plain")
     c = server()
-    got = {p: c.get(p).headers["content-type"].split(";")[0] for p in ("/", "/js/app.js", "/js/views/command.js", "/css/app.css", "/icon.svg")}
-    assert got == {"/": "text/html", "/js/app.js": "text/javascript", "/js/views/command.js": "text/javascript", "/css/app.css": "text/css", "/icon.svg": "image/svg+xml"}
+    got = {p: c.get(p).headers["content-type"].split(";")[0] for p in ("/", "/js/app.js", "/js/views/command.js", "/css/app.css", "/icon.svg", "/img/core.webp", "/img/team.webm", "/img/team.mp4")}
+    assert got == {"/": "text/html", "/js/app.js": "text/javascript", "/js/views/command.js": "text/javascript", "/css/app.css": "text/css", "/icon.svg": "image/svg+xml",
+                   "/img/core.webp": "image/webp", "/img/team.webm": "video/webm", "/img/team.mp4": "video/mp4"}

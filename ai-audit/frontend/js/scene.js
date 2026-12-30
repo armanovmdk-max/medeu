@@ -1,7 +1,6 @@
 // The live scene: thirteen agents at work and the papers that fly between them.
 // It plays only events of the journal, in their order. A quick audit takes a second, so the scene plays it slower and says so.
-import { h, s, fill, state, icon, badge, button, STATUS, GLYPH, num, plural, motion, isAdmin } from './core.js';
-import { bot } from './bots.js';
+import { h, s, fill, state, icon, badge, button, STATUS, GLYPH, num, plural, motion, isAdmin, bot } from './core.js';
 
 // around the core clockwise in the order of work; on a narrow screen css/app.css puts them in three columns
 const PLACE = { chief: [50, 10], ocr: [70.5, 10], cash: [89, 28], stock: [90, 49], foodcost: [89, 70], purchase: [81.5, 90], hr: [60.5, 90], sales: [39.5, 90], accounting: [18.5, 90], finance: [11, 70], fraud: [10, 49], qc: [11, 28], profit: [29.5, 10] };
@@ -19,7 +18,7 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
 
   const net = s('svg', { class: 'wires', 'aria-hidden': 'true' }), trails = s('svg', { class: 'trails', 'aria-hidden': 'true' }), papers = h('div', { class: 'papers', 'aria-hidden': 'true' });
   const coreText = h('span', { class: 'cs' }), coreSub = h('small'), ripples = h('i', { class: 'ripples' });
-  const core = h('button', { type: 'button', class: 'core', onclick: onCore }, ripples, h('i', { class: 'ring r1' }), h('i', { class: 'ring r2' }), h('i', { class: 'ball' }), h('span', { class: 'ct' }, h('b', null, 'CLAUDE AI CORE'), coreText, coreSub));
+  const core = h('button', { type: 'button', class: 'core', onclick: onCore }, h('i', { class: 'ball' }), ripples, h('span', { class: 'ct' }, h('b', null, 'CLAUDE AI CORE'), coreText, coreSub));
   const inN = h('b'), outN = h('b'), docs = h('a', { class: 'tray tin', href: docsLink }, icon('docs'), h('span', null, 'Документы'), inN), report = h('a', { class: 'tray tout' }, icon('report'), h('span', null, 'Отчёт'), outN);
   const stage = h('div', { class: 'stage' }, net, core, docs, report);
   agents.forEach((a, i) => {

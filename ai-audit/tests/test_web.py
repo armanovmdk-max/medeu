@@ -200,7 +200,7 @@ def test_the_page_counts_like_the_installed_program(tmp_path):
     made = [f for f in dist.rglob("*") if f.is_file()]
     # what claude.ai accepts
     assert len(made) <= 256 and sum(f.stat().st_size for f in made) < 64 << 20 and max(f.stat().st_size for f in made) < 32 << 20
-    assert {f.suffix for f in made} <= {".html", ".js", ".mjs", ".css", ".json", ".wasm", ".txt", ".ttf", ".jpg"}
+    assert {f.suffix for f in made} <= {".html", ".js", ".mjs", ".css", ".json", ".wasm", ".txt", ".ttf", ".jpg", ".webp", ".webm", ".mp4"}
 
     web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Page, directory=str(dist)))
     threading.Thread(target=web.serve_forever, daemon=True).start()

@@ -1,5 +1,5 @@
 // The report: 19 sections, each line leads to its card, document or metric.
-import { h, api, post, state, icon, button, badge, table, period, when, num, money, link, go, canEdit, download, onEvent, facts, dur, dialog } from '../core.js';
+import { h, api, post, state, icon, button, badge, table, period, when, num, money, link, go, canEdit, download, onEvent, facts, dur, dialog, empty, waits } from '../core.js';
 import { pickAudit, noAudit, showFinding } from './investigations.js';
 import { drill } from './dashboard.js';
 
@@ -10,7 +10,7 @@ export default async function reports({ signal, args, biz }) {
   onEvent((e) => { if (e.audit_id === audit.id && e.type === 'audit.finished') dispatchEvent(new HashChangeEvent('hashchange')); }, signal);
   let r;
   try { r = await api(`/audits/${audit.id}/report`); } catch (e) {
-    return [h('div', { class: 'bar' }, h('p', { class: 'mute' }, audit.title), el), h('div', { class: 'empty' }, h('h3', null, 'Отчёта пока нет'), h('p', null, e.message), button('В командный центр', () => go('command'), { kind: 'primary' }))];
+    return [h('div', { class: 'bar' }, h('p', { class: 'mute' }, audit.title), el), waits('qc', empty('Отчёта пока нет', e.message, button('В командный центр', () => go('command'), { kind: 'primary' })))];
   }
   const H = r.head, scope = { ...(H.period_from && { from: H.period_from }), ...(H.period_to && { to: H.period_to }), ...(H.include_unconfirmed && { unconfirmed: 'true' }) };
   const open = (x) => (x.finding ? () => showFinding(x.finding) : x.document ? () => go('document', x.document) : x.metric ? () => drill(biz, x.metric, scope) : x.recommendation ? () => go('profit', audit.id) : null);

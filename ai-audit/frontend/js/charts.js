@@ -21,19 +21,19 @@ export function ticks(lo, hi, n = 4) {
 }
 
 /** A frame that redraws on resize and switches between the chart and its table. */
-function frame(title, sub, legend, draw, columns, rows, height) {
+function frame(title, sub, legend, draw, columns, rows, height, still) {
   const box = h('div', { class: 'plot', style: { height: `${height}px` } }), tbl = h('div', { hidden: true });
   const b = h('button', { type: 'button', class: 'btn ghost small', 'aria-pressed': 'false', onclick: () => {
     const on = tbl.hidden; tbl.hidden = !on; box.hidden = on; b.setAttribute('aria-pressed', String(on)); b.textContent = on ? 'График' : 'Таблица';
     if (on && !tbl.firstChild) tbl.append(table(columns, rows, { label: title }));
   } }, 'Таблица');
   let w = 0;
-  const ro = new ResizeObserver(() => { const x = Math.round(box.clientWidth); if (x && x !== w) { w = x; fill(box, draw(x, height)); } });
+  const ro = new ResizeObserver(() => { const x = Math.round(box.clientWidth); if (x && x !== w) { box.classList.toggle('grows', !w && !still); w = x; fill(box, draw(x, height)); } }); // it draws itself once, not at every resize
   ro.observe(box);
   return h('figure', { class: 'chart' }, h('figcaption', null, h('div', null, h('h3', null, title), sub && h('p', null, sub)), b), legend.length > 1 && h('div', { class: 'legend' }, legend.map(([c, n, kind]) => h('span', null, h('i', { class: kind || 'line', style: { background: c } }), n))), box, tbl);
 }
 
-export function lineChart({ title, sub, points, series, height = 250, onpick }) {
+export function lineChart({ title, sub, points, series, height = 250, onpick, still }) {
   const live = series.filter((q) => points.some((p) => p[q.key] !== null && p[q.key] !== undefined));
   const draw = (W, H) => {
     const L = 62, R = 16, T = 10, B = 28;
@@ -48,7 +48,7 @@ export function lineChart({ title, sub, points, series, height = 250, onpick }) 
     for (const q of live) {
       let d = '', pen = false;
       points.forEach((p, i) => { const v = p[q.key]; if (v === null || v === undefined) { pen = false; return; } d += `${pen ? 'L' : 'M'}${X(i).toFixed(1)} ${Y(v).toFixed(1)}`; pen = true; });  // a gap stays a gap
-      svg.append(s('path', { d, class: 'ln', stroke: q.color }));
+      svg.append(s('path', { d, class: 'ln', stroke: q.color, pathLength: 1 }));
       if (n < 3) points.forEach((p, i) => p[q.key] !== null && svg.append(s('circle', { cx: X(i), cy: Y(p[q.key]), r: 4, fill: q.color, class: 'ring' })));
     }
     const cross = s('line', { y1: T, y2: H - B, class: 'cross', visibility: 'hidden' }), dots = live.map((q) => s('circle', { r: 4.5, fill: q.color, class: 'ring', visibility: 'hidden' }));
@@ -67,11 +67,11 @@ export function lineChart({ title, sub, points, series, height = 250, onpick }) 
     if (onpick) { svg.classList.add('pick'); svg.addEventListener('click', () => at >= 0 && onpick(points[at])); }
     return svg;
   };
-  return frame(title, sub, live.map((q) => [q.color, q.name]), draw, [['Период', (p) => p.full || p.label], ...live.map((q) => [q.name, (p) => num(p[q.key]), { num: 1 }])], points, height);
+  return frame(title, sub, live.map((q) => [q.color, q.name]), draw, [['Период', (p) => p.full || p.label], ...live.map((q) => [q.name, (p) => num(p[q.key]), { num: 1 }])], points, height, still);
 }
 
 /** Steps from revenue to profit, top to bottom. rows: {name, value, total?, key?}; subtractions are negative. */
-export function waterfall({ title, sub, rows, onpick }) {
+export function waterfall({ title, sub, rows, onpick, still }) {
   let run = 0;
   const steps = rows.map((r) => { const a = r.total ? 0 : run; run = r.total ? r.value : run + r.value; return { ...r, a, b: run }; });
   const draw = (W, H) => {
@@ -83,7 +83,7 @@ export function waterfall({ title, sub, rows, onpick }) {
       const cy = T + slot * (i + 0.5), l = Math.min(X(x.a), X(x.b)), w = Math.max(2, Math.abs(X(x.a) - X(x.b))), y = cy - bh / 2, z = cy + bh / 2, q = l + w, r = Math.min(4, w), color = x.total ? 'var(--c1)' : x.value < 0 ? 'var(--c2)' : 'var(--c3)';
       if (i < steps.length - 1) svg.append(s('line', { x1: X(x.b), x2: X(x.b), y1: z, y2: z + slot - bh, class: 'step' }));
       const d = x.b < x.a ? `M${q} ${y}V${z}H${l + r}Q${l} ${z} ${l} ${z - r}V${y + r}Q${l} ${y} ${l + r} ${y}Z` : `M${l} ${y}H${q - r}Q${q} ${y} ${q} ${y + r}V${z - r}Q${q} ${z} ${q - r} ${z}H${l}Z`;  // rounded only at the data end
-      const g = s('g', { class: 'bar', tabindex: 0, role: onpick && x.key ? 'button' : 'img', 'aria-label': `${x.name}: ${money(x.value)}` }, s('rect', { x: 0, y: cy - slot / 2, width: W, height: slot, fill: 'transparent' }), s('text', { x: L - 10, y: cy + 4, class: x.total ? 'val' : 'tick', 'text-anchor': 'end' }, x.name), s('path', { d, fill: color }), s('text', { x: q + 7, y: cy + 4, class: 'val' }, compact(x.value)));
+      const g = s('g', { class: `bar ${x.b < x.a ? 'neg' : ''}`, style: { '--i': i }, tabindex: 0, role: onpick && x.key ? 'button' : 'img', 'aria-label': `${x.name}: ${money(x.value)}` }, s('rect', { x: 0, y: cy - slot / 2, width: W, height: slot, fill: 'transparent' }), s('text', { x: L - 10, y: cy + 4, class: x.total ? 'val' : 'tick', 'text-anchor': 'end' }, x.name), s('path', { d, fill: color, class: 'body' }), s('text', { x: q + 7, y: cy + 4, class: 'val' }, compact(x.value)));
       const say = (e) => { const b = g.getBoundingClientRect(); showTip(e.clientX || b.left + b.width / 2, e.clientY || b.top, x.name, [[color, x.total ? 'итог' : x.value < 0 ? 'вычитается' : 'добавляется', money(x.value)]]); };
       g.addEventListener('pointermove', say); g.addEventListener('focus', say); g.addEventListener('pointerleave', hideTip); g.addEventListener('blur', hideTip);
       if (onpick && x.key) { g.classList.add('pick'); g.addEventListener('click', () => onpick(x)); g.addEventListener('keydown', (e) => e.key === 'Enter' && onpick(x)); }
@@ -95,10 +95,12 @@ export function waterfall({ title, sub, rows, onpick }) {
 }
 
 /** Ranked horizontal bars. rows: {name, value, key} */
-export function bars({ title, sub, rows, onpick, format = money }) {
+/** `was` keeps the widths between redraws: a bar moves from the old one to the new one. */
+export function bars({ title, sub, rows, onpick, format = money, was = new Map() }) {
   const max = Math.max(1, ...rows.map((r) => Math.abs(r.value)));
-  return h('figure', { class: 'chart' }, h('figcaption', null, h('div', null, h('h3', null, title), sub && h('p', null, sub))), rows.length ? h('ul', { class: 'hbars' }, rows.map((r) => {
-    const pick = onpick && r.key;
-    return h('li', null, h(pick ? 'button' : 'div', { class: 'hb', type: pick ? 'button' : null, title: r.hint || null, onclick: pick ? () => onpick(r) : null }, h('span', { class: 'n' }, r.name), h('span', { class: 'v' }, format(r.value)), h('span', { class: 't' }, h('i', { style: { width: `${Math.max(0.6, (Math.abs(r.value) / max) * 100)}%` } }))));
+  return h('figure', { class: 'chart' }, h('figcaption', null, h('div', null, h('h3', null, title), sub && h('p', null, sub))), rows.length ? h('ul', { class: 'hbars' }, rows.map((r, i) => {
+    const pick = onpick && r.key, wide = Math.max(0.6, (Math.abs(r.value) / max) * 100), id = `${title}|${r.name}`, from = (was.get(id) || 0) / wide;
+    was.set(id, wide);
+    return h('li', { style: { '--i': i, '--from': from.toFixed(3) } }, h(pick ? 'button' : 'div', { class: 'hb', type: pick ? 'button' : null, title: r.hint || null, onclick: pick ? () => onpick(r) : null }, h('span', { class: 'n' }, r.name), h('span', { class: 'v' }, format(r.value)), h('span', { class: 't' }, h('i', { style: { width: `${wide}%` } }))));
   })) : h('p', { class: 'mute' }, 'Нет данных за выбранный период.'));
 }

@@ -1,5 +1,5 @@
 // Financial dashboard. Every number opens its formula and primary records.
-import { h, fill, api, state, dialog, select, entries, field, table, facts, period, day, num, money, compact, label, link, plural, button, check, onEvent, throttle, icon, empty, go } from '../core.js';
+import { h, fill, api, state, dialog, select, entries, field, table, facts, period, day, num, money, compact, label, link, plural, button, check, onEvent, throttle, icon, empty, go, numbers, waits } from '../core.js';
 import { lineChart, waterfall, bars } from '../charts.js';
 
 const PRECISION = { actual: ['по данным', 'good'], partial: ['неполные данные', 'warn'], estimate: ['оценка', 'warn'], none: ['нет данных', 'mute'] };
@@ -28,7 +28,9 @@ export const evidenceTable = (rows) => table([['Дата', (r) => (r.date ? day(
 
 export default async function dashboard({ signal, biz }) {
   const f = await api(`/businesses/${biz.id}/filters`);
-  if (!f.to) return empty('Показателей пока нет', 'Загрузите продажи, расходы или кассовый журнал. Система посчитает показатели и покажет документ за каждой цифрой.', button('Загрузить документы', () => go('documents'), { kind: 'primary', ico: 'upload' }));
+  if (!f.to) return waits('finance', empty('Показателей пока нет', 'Загрузите продажи, расходы или кассовый журнал. Система посчитает показатели и покажет документ за каждой цифрой.', button('Загрузить документы', () => go('documents'), { kind: 'primary', ico: 'upload' })));
+  const count = numbers(), wide = new Map(), shown = (x) => (v) => metricValue({ ...x, value: v });
+  let last = '';
   const from = h('input', { type: 'date', value: f.from }), to = h('input', { type: 'date', value: f.to }), step = select([['day', 'По дням'], ['week', 'По неделям'], ['month', 'По месяцам']], (new Date(f.to) - new Date(f.from)) / 864e5 > 45 ? 'week' : 'day');
   const sel = { branch: select(entries(Object.fromEntries(f.branches.map((x) => [x, x])), 'Все подразделения')), source: select(entries(Object.fromEntries(f.sources.map((x) => [x, label('sources', x)])), 'Все источники')), category: select(entries(Object.fromEntries(f.categories.map((x) => [x, state.dict.expense_categories[x] || state.dict.income_categories[x] || x])), 'Все категории')), supplier: select(entries(Object.fromEntries(f.suppliers.map((x) => [x, x])), 'Все поставщики')), employee: select(entries(Object.fromEntries(f.employees.map((x) => [x, x])), 'Все сотрудники')) };
   const un = check('С неподтверждёнными'), body = h('div', { class: 'dash' });
@@ -43,7 +45,7 @@ export default async function dashboard({ signal, biz }) {
   }
   function draw(d, q) {
     const m = d.metrics, open = (k) => drill(biz, k, q), v = (k) => m[k]?.value, cov = d.coverage;
-    const tile = (k) => { const x = m[k], [t, tone] = PRECISION[x.status]; return h('button', { type: 'button', class: `tile ${tone}`, onclick: () => open(k), title: x.formula }, h('span', null, x.label), h('b', null, metricValue(x)), h('small', null, x.status === 'none' ? 'нет записей' : t)); };
+    const tile = (k) => { const x = m[k], [t, tone] = PRECISION[x.status]; return h('button', { type: 'button', class: `tile ${tone}`, onclick: () => open(k), title: x.formula }, h('span', null, x.label), count(k, x.value, shown(x)), h('small', null, x.status === 'none' ? 'нет записей' : t)); };
     const series = d.series.map((p) => ({ ...p, label: step.value === 'month' ? monthName(p.key) : `${p.from.slice(8, 10)}.${p.from.slice(5, 7)}`, full: step.value === 'month' ? monthName(p.key) : period(p.from, p.to) }));
     const short = step.value === 'week' && d.series.some((p) => (new Date(p.to) - new Date(p.from)) / 864e5 < 6);
     const net = m.net_profit, flow = [];
@@ -58,14 +60,16 @@ export default async function dashboard({ signal, biz }) {
       if (v('net_profit') !== null && Math.abs(run - v('net_profit')) > 1) flow.push({ name: 'Вне полных месяцев', value: v('net_profit') - run });
       if (v('net_profit') !== null) flow.push({ name: 'Чистая прибыль', value: v('net_profit'), total: true, key: 'net_profit' });
     }
+    const sign = JSON.stringify([series, flow]), still = sign === last; // the same data after an event: nothing to draw again
+    last = sign;
     const b = d.breakdowns, rank = (rows) => rows.map((r) => ({ name: r.name, value: r.value, key: r.key, hint: plural(r.records, 'запись', 'записи', 'записей') })), set = (name) => (r) => { sel[name].value = r.key; if (sel[name].value !== r.key) sel[name].value = ''; load(); };
     fill(body,
-      h('section', { class: 'lead' }, h('button', { type: 'button', class: 'heroes', onclick: () => open('net_profit') }, h('span', null, net.label), h('b', { class: net.value < 0 ? 'badt' : '' }, metricValue(net)), h('small', null, `${PRECISION[net.status][0]} · ${net.formula}`)),
+      h('section', { class: 'lead' }, h('button', { type: 'button', class: 'heroes', onclick: () => open('net_profit') }, h('span', null, net.label), count('net', net.value, shown(net), { class: net.value < 0 ? 'badt' : '' }), h('small', null, `${PRECISION[net.status][0]} · ${net.formula}`)),
         h('div', { class: 'cov' }, h('p', null, `Данные за ${period(cov.from, cov.to)}: ${plural(cov.records, 'запись', 'записи', 'записей')}, дней с продажами — ${cov.sale_days} из ${cov.calendar_days}.`), cov.excluded_unconfirmed > 0 && h('p', { class: 'warnt' }, `Не учтены неподтверждённые записи: ${num(cov.excluded_unconfirmed)}.`), cov.missing.length > 0 && h('p', { class: 'mute' }, `Не хватает: ${cov.missing.map((k) => label('kinds', k).toLowerCase()).join(', ')}.`), d.narrowed && h('p', { class: 'note' }, 'Выбран фильтр по категории, поставщику или сотруднику: прибыль по такой выборке не равна прибыли бизнеса.'))),
       h('div', { class: 'tiles' }, TILES.filter((k) => m[k]).map(tile)),
-      h('div', { class: 'grid2' }, series.length > 0 && lineChart({ title: 'Выручка, расходы и закупки', sub: `${short ? 'Есть неполные недели: точный период виден при наведении. ' : ''}${step.value !== 'month' && (cov.monthly_costs.length || cov.monthly_sums.length) ? 'Суммы, записанные за месяц целиком, видны при шаге «По месяцам». ' : ''}Нажмите на точку, чтобы выбрать этот период`, points: series, series: [{ key: 'revenue', name: 'Выручка', color: 'var(--c1)' }, { key: 'expenses', name: 'Расходы и зарплата', color: 'var(--c2)' }, { key: 'purchases', name: 'Закупки', color: 'var(--c3)' }], onpick: (p) => { from.value = p.from; to.value = p.to; step.value = 'day'; load(); } }),
-        flow.length > 1 && waterfall({ title: 'Как выручка превращается в прибыль', sub: 'Нажмите на столбец, чтобы увидеть формулу и документы', rows: flow, onpick: (x) => open(x.key) })),
-      h('div', { class: 'grid3' }, bars({ title: 'Расходы по статьям', rows: rank(b.costs), onpick: set('category') }), bars({ title: 'Продажи по товарам', rows: rank(b.items) }), bars({ title: 'Закупки по поставщикам', rows: rank(b.suppliers), onpick: set('supplier') }), bars({ title: 'Продажи по сотрудникам', rows: rank(b.sales_employees), onpick: set('employee') }), bars({ title: 'Способы оплаты', rows: rank(b.payments).map((r) => ({ ...r, name: state.dict.payments[r.name] || r.name, key: null })) }), b.branches.length > 1 && bars({ title: 'Продажи по подразделениям', rows: rank(b.branches), onpick: set('branch') })),
+      h('div', { class: 'grid2' }, series.length > 0 && lineChart({ still, title: 'Выручка, расходы и закупки', sub: `${short ? 'Есть неполные недели: точный период виден при наведении. ' : ''}${step.value !== 'month' && (cov.monthly_costs.length || cov.monthly_sums.length) ? 'Суммы, записанные за месяц целиком, видны при шаге «По месяцам». ' : ''}Нажмите на точку, чтобы выбрать этот период`, points: series, series: [{ key: 'revenue', name: 'Выручка', color: 'var(--c1)' }, { key: 'expenses', name: 'Расходы и зарплата', color: 'var(--c2)' }, { key: 'purchases', name: 'Закупки', color: 'var(--c3)' }], onpick: (p) => { from.value = p.from; to.value = p.to; step.value = 'day'; load(); } }),
+        flow.length > 1 && waterfall({ still, title: 'Как выручка превращается в прибыль', sub: 'Нажмите на столбец, чтобы увидеть формулу и документы', rows: flow, onpick: (x) => open(x.key) })),
+      h('div', { class: 'grid3' }, bars({ was: wide, title: 'Расходы по статьям', rows: rank(b.costs), onpick: set('category') }), bars({ was: wide, title: 'Продажи по товарам', rows: rank(b.items) }), bars({ was: wide, title: 'Закупки по поставщикам', rows: rank(b.suppliers), onpick: set('supplier') }), bars({ was: wide, title: 'Продажи по сотрудникам', rows: rank(b.sales_employees), onpick: set('employee') }), bars({ was: wide, title: 'Способы оплаты', rows: rank(b.payments).map((r) => ({ ...r, name: state.dict.payments[r.name] || r.name, key: null })) }), b.branches.length > 1 && bars({ was: wide, title: 'Продажи по подразделениям', rows: rank(b.branches), onpick: set('branch') })),
       d.sources_daily.length > 0 && h('details', { class: 'panel' }, h('summary', null, `Сверка выручки по источникам: ${plural(d.sources_daily.length, 'день', 'дня', 'дней')}`), sourceTable(d.sources_daily)));
   }
   function sourceTable(rows) {

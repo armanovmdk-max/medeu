@@ -1,5 +1,5 @@
 // Upload and the register of documents.
-import { h, fill, $, api, state, icon, button, status, dialog, onEvent, throttle, select, entries, field, table, period, when, num, plural, label, go, canEdit, toast, link, empty, picture } from '../core.js';
+import { h, fill, $, api, state, icon, button, status, dialog, onEvent, throttle, select, entries, field, table, period, when, num, plural, label, go, canEdit, toast, link, empty, picture, changes, waits } from '../core.js';
 
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.docx,.json,image/*';
 
@@ -44,16 +44,17 @@ export function uploadDialog(biz, done, extra = {}) {
 
 export default async function documents({ signal, biz }) {
   let docs = [], hidden = false;
+  const seen = changes((d) => d.status);
   const body = h('div'), q = h('input', { type: 'search', placeholder: 'Поиск по названию', 'aria-label': 'Поиск по названию' }), st = select([['', 'Все статусы'], ['work', 'В обработке'], ['review', 'Требует проверки'], ['waiting_ai', 'Ждёт Claude'], ['error', 'С ошибкой'], ['done', 'Обработан'], ['rejected', 'Исключён']], '', { 'aria-label': 'Статус' }), src = select(entries(state.dict.sources, 'Все источники'), '', { 'aria-label': 'Источник' }), type = select(entries(state.dict.doc_types, 'Все типы'), '', { 'aria-label': 'Тип' });
   function draw() {
     const rows = docs.filter((d) => (!q.value || d.name.toLowerCase().includes(q.value.toLowerCase())) && (!st.value || (st.value === 'work' ? ['queued', 'processing'].includes(d.status) : d.status === st.value)) && (!src.value || d.source === src.value) && (!type.value || d.doc_type === type.value));
-    if (!docs.length) { fill(body, empty('Документов нет', 'Подойдут выгрузки из 1С и iiko, выписка банка, накладные, фотографии журналов. Тип и столбцы система определит сама.')); return; }
+    if (!docs.length) { fill(body, waits('ocr', empty('Документов нет', 'Подойдут выгрузки из 1С и iiko, выписка банка, накладные, фотографии журналов. Тип и столбцы система определит сама.'))); return; }
     fill(body, rows.length ? table([
-      ['Документ', (d) => h('span', { class: 'dn' }, d.preview ? picture(`/pages/${d.preview}/image`, { alt: '', loading: 'lazy' }) : h('i', { class: 'ext' }, d.fmt), h('span', null, h('b', null, d.name), (d.error || d.problems[0]) && h('small', { class: d.error ? 'err' : '' }, d.error || d.problems[0]))), { cls: 'main' }],
+      ['Документ', (d) => h('span', { class: `dn ${d.status === 'processing' ? 'reading' : ''}` }, d.preview ? picture(`/pages/${d.preview}/image`, { alt: '', loading: 'lazy' }) : h('i', { class: 'ext' }, d.fmt), h('span', null, h('b', null, d.name), (d.error || d.problems[0]) && h('small', { class: d.error ? 'err' : '' }, d.error || d.problems[0]))), { cls: 'main' }],
       ['Тип', (d) => label('doc_types', d.doc_type)], ['Источник', (d) => label('sources', d.source)], ['Период', (d) => period(d.period_from, d.period_to)], ['Загружен', (d) => when(d.uploaded_at)],
-      ['Записей', (d) => num(d.record_count), { num: 1 }], ['Проверить', (d) => (d.to_review ? num(d.to_review) : '—'), { num: 1 }], ['Статус', (d) => status(d.status)]], rows, { onrow: (d) => go('document', d.id), label: 'Документы', cards: true }) : h('p', { class: 'mute' }, 'По этим условиям документов нет.'));
+      ['Записей', (d) => num(d.record_count), { num: 1 }], ['Проверить', (d) => (d.to_review ? num(d.to_review) : '—'), { num: 1 }], ['Статус', (d) => status(d.status)]], rows, { onrow: (d) => go('document', d.id), label: 'Документы', cards: true, mark: seen.of }) : h('p', { class: 'mute' }, 'По этим условиям документов нет.'));
   }
-  async function load() { docs = await api(`/businesses/${biz.id}/documents?rejected=${hidden}`); if (!signal.aborted) draw(); }
+  async function load() { docs = await api(`/businesses/${biz.id}/documents?rejected=${hidden}`); if (!signal.aborted) { seen.look(docs); draw(); } }
   [q, st, src, type].forEach((x) => x.addEventListener('input', async () => { if (x === st && st.value === 'rejected' && !hidden) { hidden = true; await load(); } draw(); }));
   const slow = throttle(load, 500);
   onEvent((e) => { if (e.business_id === biz.id && /^(document|record|sync)\./.test(e.type)) slow(); }, signal);
