@@ -262,7 +262,7 @@ def ai_usage(audit_id: int) -> dict[str, Any]:
         n, tin, tout, cost = db.execute(select(func.count(), func.coalesce(func.sum(ApiCall.input_tokens + ApiCall.cache_read_tokens + ApiCall.cache_write_tokens), 0),
                                                func.coalesce(func.sum(ApiCall.output_tokens), 0), func.coalesce(func.sum(ApiCall.cost_usd), 0)).where(ApiCall.audit_id == audit_id, ApiCall.status == "ok")).one()
         models = list(db.scalars(select(ApiCall.model).where(ApiCall.audit_id == audit_id, ApiCall.status == "ok").distinct()))
-    return {"calls": n, "tokens_in": int(tin), "tokens_out": int(tout), "cost_usd": float(cost), "models": models}
+    return {"calls": n, "tokens_in": int(tin), "tokens_out": int(tout), "cost_usd": float(cost), "models": models, "priced": "claude.ai" not in models}
 
 
 def plain(x: Any) -> Any:

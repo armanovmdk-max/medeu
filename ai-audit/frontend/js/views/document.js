@@ -1,5 +1,5 @@
 // One document: the original next to recognised rows. Corrections keep history.
-import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, select, entries, field, table, facts, panel, period, day, when, num, money, size, label, category, canEdit, toast, ask, link, go, download, plural, clock, check } from '../core.js';
+import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, select, entries, field, table, facts, panel, period, day, when, num, money, size, label, category, canEdit, toast, ask, link, go, download, plural, clock, check, picture } from '../core.js';
 
 export const KIND_CATEGORIES = (kind) => (kind === 'expense' ? state.dict.expense_categories : kind === 'sale' ? state.dict.income_categories : null);
 const who = (r) => [r.item, r.counterparty, r.employee].filter(Boolean).join(' · ') || r.text || '—';
@@ -33,7 +33,7 @@ export default async function document_({ signal, args, biz }) {
   function drawLeft() {
     const pics = d.pages.filter((p) => p.image), p = d.pages.find((x) => x.id === pageId) || pics[0];
     if (p?.image) {
-      const img = h('img', { src: `/api/pages/${p.id}/image?r=${d.rotation}-${d.processed_at}`, alt: `Оригинал: ${p.label || `страница ${p.number}`}`, style: { width: `${zoom * 100}%` } });
+      const img = picture(`/pages/${p.id}/image?r=${d.rotation}-${d.processed_at}`, { alt: `Оригинал: ${p.label || `страница ${p.number}`}`, style: { width: `${zoom * 100}%` } });
       const set = (z) => { zoom = Math.max(1, Math.min(4, z)); img.style.width = `${zoom * 100}%`; };
       fill(left, h('div', { class: 'tools' }, pics.length > 1 ? select(pics.map((x) => [x.id, x.label || `Страница ${x.number}`]), p.id, { 'aria-label': 'Страница', onchange: (e) => { pageId = Number(e.target.value); offset = 0; drawLeft(); drawRight(); } }) : h('b', null, p.label || 'Оригинал'), h('span', { class: 'row' }, p.confidence !== null && h('small', null, `уверенность ${num(p.confidence * 100, 0)}%`), button('−', () => set(zoom - 0.5), { kind: 'ghost small', title: 'Уменьшить' }), button('+', () => set(zoom + 0.5), { kind: 'ghost small', title: 'Увеличить' }),
         canEdit() && d.source === 'paper' && button('', async () => { if (await ask('Повернуть страницу?', 'Копия для просмотра повернётся на 90° и будет распознана заново. Оригинал не меняется.', 'Повернуть')) { await api(`/documents/${id}`, { method: 'PATCH', body: { rotation: (d.rotation + 90) % 360 } }); await reload(); } }, { ico: 'rotate', kind: 'ghost small', title: 'Повернуть' }))),

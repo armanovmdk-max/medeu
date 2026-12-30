@@ -188,8 +188,9 @@ def claude(_: Admin) -> dict:
 def claude_status(u: Viewer, svc: Svc, business_id: int | None = None) -> dict:
     if business_id is not None:
         business(u, business_id)
-    data = svc.claude.problem(business_id) if business_id else svc.claude.problem(None)
-    return {"model": cl.load_settings().model, "problem": data, "photos_problem": svc.claude.problem(business_id, True) if business_id else data}
+    off = svc.claude.problem(None)
+    data = svc.claude.problem(business_id) if business_id else off
+    return {"model": cl.load_settings().model, "connected": off is None, "problem": data, "photos_problem": svc.claude.problem(business_id, True) if business_id else data}
 
 
 @router.patch("/claude")

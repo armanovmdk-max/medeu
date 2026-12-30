@@ -1,5 +1,5 @@
 // Upload and the register of documents.
-import { h, fill, $, api, state, icon, button, status, dialog, onEvent, throttle, select, entries, field, table, period, when, num, plural, label, go, canEdit, toast, link, empty } from '../core.js';
+import { h, fill, $, api, state, icon, button, status, dialog, onEvent, throttle, select, entries, field, table, period, when, num, plural, label, go, canEdit, toast, link, empty, picture } from '../core.js';
 
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.docx,.json,image/*';
 
@@ -49,7 +49,7 @@ export default async function documents({ signal, biz }) {
     const rows = docs.filter((d) => (!q.value || d.name.toLowerCase().includes(q.value.toLowerCase())) && (!st.value || (st.value === 'work' ? ['queued', 'processing'].includes(d.status) : d.status === st.value)) && (!src.value || d.source === src.value) && (!type.value || d.doc_type === type.value));
     if (!docs.length) { fill(body, empty('Документов нет', 'Подойдут выгрузки из 1С и iiko, выписка банка, накладные, фотографии журналов. Тип и столбцы система определит сама.')); return; }
     fill(body, rows.length ? table([
-      ['Документ', (d) => h('span', { class: 'dn' }, d.preview ? h('img', { src: `/api/pages/${d.preview}/image`, alt: '', loading: 'lazy' }) : h('i', { class: 'ext' }, d.fmt), h('span', null, h('b', null, d.name), (d.error || d.problems[0]) && h('small', { class: d.error ? 'err' : '' }, d.error || d.problems[0]))), { cls: 'main' }],
+      ['Документ', (d) => h('span', { class: 'dn' }, d.preview ? picture(`/pages/${d.preview}/image`, { alt: '', loading: 'lazy' }) : h('i', { class: 'ext' }, d.fmt), h('span', null, h('b', null, d.name), (d.error || d.problems[0]) && h('small', { class: d.error ? 'err' : '' }, d.error || d.problems[0]))), { cls: 'main' }],
       ['Тип', (d) => label('doc_types', d.doc_type)], ['Источник', (d) => label('sources', d.source)], ['Период', (d) => period(d.period_from, d.period_to)], ['Загружен', (d) => when(d.uploaded_at)],
       ['Записей', (d) => num(d.record_count), { num: 1 }], ['Проверить', (d) => (d.to_review ? num(d.to_review) : '—'), { num: 1 }], ['Статус', (d) => status(d.status)]], rows, { onrow: (d) => go('document', d.id), label: 'Документы', cards: true }) : h('p', { class: 'mute' }, 'По этим условиям документов нет.'));
   }

@@ -1,6 +1,7 @@
 // Shell: first start, login, navigation, live connection.
-import { h, fill, $, api, post, state, icon, button, field, dialog, toast, live, onEvent, select, link, badge, isAdmin, canEdit, ApiError, throttle, empty } from './core.js';
+import { h, fill, $, api, post, state, icon, button, field, dialog, toast, live, onEvent, WEB, select, link, badge, isAdmin, canEdit, ApiError, throttle, empty } from './core.js';
 import { hideTip } from './charts.js';
+import { connectClaude } from './connect.js';
 
 const VIEWS = [
   ['command', 'Командный центр', 'command'], ['documents', 'Документы', 'docs'], ['paper', 'Бумажный аудит', 'paper'], ['dashboard', 'Показатели', 'chart'], ['investigations', 'Расследование', 'search'],
@@ -16,8 +17,9 @@ export async function reloadBusinesses() {
 }
 export async function refreshClaude() {
   state.claude = await api(`/claude/status${state.biz ? `?business_id=${state.biz.id}` : ''}`);
-  const el = $('#claude');
-  if (el) fill(el, badge(state.claude.problem ? 'Claude не подключён' : 'Claude подключён', state.claude.problem ? 'warn' : 'good')).title = state.claude.problem || state.claude.model;
+  const el = $('#claude'), { connected, problem, model } = state.claude, waits = connected && problem;
+  if (el) fill(el, h('a', { href: link('settings', 'claude'), onclick: (e) => { if (problem && state.biz) { e.preventDefault(); connectClaude().catch((x) => toast(x.message, 'bad')); } }, title: problem || (WEB ? 'Отвечает через ваш аккаунт claude.ai' : model) }, badge(problem && isAdmin() ? 'Подключить Claude' : waits ? 'Claude: нужно согласие' : connected ? 'Claude подключён' : 'Claude не подключён', problem ? 'warn' : 'good')));
+  document.dispatchEvent(new Event('claude'));
 }
 
 function auth(info) {
@@ -53,16 +55,17 @@ export async function demo() {
 }
 
 function shell(view, body) {
-  const pick = select([...state.businesses.map((b) => [b.id, b.name]), ...(canEdit() ? [['new', '+ Новое предприятие']] : [])], state.biz?.id, { 'aria-label': 'Предприятие', onchange: (e) => {
+  const pick = select([...(state.biz ? [] : [['', 'Предприятий пока нет']]), ...state.businesses.map((b) => [b.id, b.name]), ...(canEdit() ? [['new', '+ Новое предприятие']] : [])], state.biz?.id, { 'aria-label': 'Предприятие', onchange: (e) => {
     if (e.target.value === 'new') { e.target.value = state.biz?.id ?? ''; newBusiness(); } else location.hash = `#/${e.target.value}/${view === 'document' ? 'documents' : view}`;
   } });
   const item = ([id, title, ico]) => h('a', { href: link(id), class: `nav ${id === view || (view === 'document' && id === 'documents') ? 'on' : ''}`, 'aria-current': id === view ? 'page' : null }, icon(ico), h('span', null, title));
   const title = VIEWS.find((v) => v[0] === view)?.[1] || (view === 'document' ? 'Документ' : '');
-  const more = () => { const d = dialog('Разделы', h('nav', { class: 'sheet', onclick: () => d.close() }, VIEWS.filter((v) => !MOBILE.includes(v[0])).map(item), h('button', { type: 'button', class: 'nav', onclick: logout }, icon('back'), h('span', null, 'Выйти'))), { drawer: true }); };
+  const more = () => { const d = dialog('Разделы', h('nav', { class: 'sheet', onclick: () => d.close() }, VIEWS.filter((v) => !MOBILE.includes(v[0])).map(item), !WEB && h('button', { type: 'button', class: 'nav', onclick: logout }, icon('back'), h('span', null, 'Выйти'))), { drawer: true }); };
   fill(root,
     h('aside', { class: 'side' }, h('a', { class: 'brand', href: link('command') }, h('i', { class: 'orb' }), h('div', null, h('b', null, 'AI Audit'), h('span', null, 'Command Center'))), h('div', { class: 'pick' }, pick), h('nav', { 'aria-label': 'Разделы' }, VIEWS.map(item)),
-      h('div', { class: 'who' }, h('span', null, icon('user'), state.user.name || state.user.login), button('Выйти', logout, { kind: 'ghost small' })), h('p', { class: 'ro' }, icon('lock'), 'Данные 1С и iiko система только читает')),
+      !WEB && h('div', { class: 'who' }, h('span', null, icon('user'), state.user.name || state.user.login), button('Выйти', logout, { kind: 'ghost small' })), h('p', { class: 'ro' }, icon('lock'), WEB ? 'Файлы и расчёты хранятся в этом браузере' : 'Данные 1С и iiko система только читает')),
     h('div', { class: 'page' }, h('header', { class: 'top' }, h('h1', null, title), h('div', { class: 'mpick' }), h('div', { class: 'row' }, h('span', { id: 'claude' }), h('span', { id: 'live' }))),
+      WEB && (!WEB.keeps || WEB.trouble) && h('p', { class: 'demo' }, h('b', null, 'Данные не сохраняются'), 'Браузер не даёт места. Перед закрытием страницы сохраните копию в «Настройках»'),
       state.biz?.demo && h('p', { class: 'demo' }, h('b', null, 'DEMO'), 'Предприятие и все цифры вымышлены'), h('main', { id: 'main', tabIndex: -1 }, body)),
     h('nav', { class: 'tabs', 'aria-label': 'Основные разделы' }, VIEWS.filter((v) => MOBILE.includes(v[0])).map(item), h('button', { type: 'button', class: 'nav', onclick: more }, icon('more'), h('span', null, 'Ещё'))));
   if (matchMedia('(max-width: 900px)').matches) $('.mpick').append(pick);
@@ -73,7 +76,7 @@ function shell(view, body) {
 let online = false;
 function showLive() {
   const d = $('#live');
-  if (d) { d.className = `dot ${online ? 'on' : ''}`; d.title = online ? 'Связь с сервером есть' : 'Связь с сервером потеряна. Восстанавливаю'; }
+  if (d) { d.className = `dot ${online ? 'on' : ''}`; d.title = WEB ? 'Программа работает в этом браузере' : online ? 'Связь с сервером есть' : 'Связь с сервером потеряна. Восстанавливаю'; }
 }
 async function logout() { await post('/logout'); location.hash = ''; location.reload(); }
 
@@ -116,6 +119,6 @@ async function start() {
 }
 addEventListener('hashchange', route);
 const names = throttle(async () => { await reloadBusinesses(); }, 3000);
-onEvent((e) => { if (e.type === 'audit.finished') names(); if (e.level === 'error' && e.business_id === state.biz?.id) toast(e.message, 'bad'); });
+onEvent((e) => { if (e.type === 'claude.status') refreshClaude().catch(() => {}); if (e.type === 'audit.finished') names(); if (e.level === 'error' && e.business_id === state.biz?.id) toast(e.message, 'bad'); });
 start().catch((e) => fill(root, h('main', { class: 'center' }, empty('Сервер не отвечает', e.message, button('Повторить', () => location.reload(), { kind: 'primary' })))));
 export { isAdmin };

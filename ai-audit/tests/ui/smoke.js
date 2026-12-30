@@ -30,12 +30,14 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   // DEMO and the audit
   await btn('Открыть DEMO').click(); await p.waitForSelector('.stage');
   must(await p.locator('.agent').count() === 13, 'вокруг ядра 13 агентов');
+  await p.waitForSelector('.fly.doc'); step('принятые документы летят к агентам');
   await p.waitForFunction(() => document.querySelectorAll('.pipe').length > 0 && !document.querySelector('.pipe .now'));
   must((await p.locator('.demo').innerText()).includes('DEMO'), 'предприятие помечено DEMO');
   let paused = false;
   for (let i = 0; i < 6 && !paused; i += 1) { // the audit of DEMO takes about a second, so the pause is caught on the run
+    await p.evaluate(() => { const box = document.querySelector('.controls'); new MutationObserver((_, o) => { const b = [...box.querySelectorAll('.btn')].find((x) => x.textContent === 'Приостановить'); if (b) { o.disconnect(); b.click(); } }).observe(box, { childList: true }); }); // pressed the moment it appears
     await btn('Начать аудит').click(); await btn('Начать аудит', dlg()).click();
-    paused = await btn('Приостановить').click({ timeout: 1500 }).then(() => btn('Продолжить').waitFor({ timeout: 3000 })).then(() => true, () => false);
+    paused = await btn('Продолжить').waitFor({ timeout: 4000 }).then(() => true, () => false);
     if (!paused) await btn('Сформировать отчёт').waitFor();
   }
   must(paused, 'кнопка «Приостановить» останавливает аудит');
@@ -44,6 +46,25 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   must(await p.locator('.phases .done').count() === 5, 'аудит продолжен и завершён, все 5 этапов');
   must(await p.locator('.events .feed li').count() > 20, 'лента событий заполнена');
   await shot('command');
+
+  // the live scene shows the journal, never something else
+  const scene = () => p.evaluate(() => ({ look: Object.fromEntries([...document.querySelectorAll('.agent')].map((x) => [x.style.getPropertyValue('--a'), x.classList[1]])), flying: document.querySelectorAll('.papers > *').length, lamp: document.querySelector('.lampbox').textContent }));
+  const truth = () => p.evaluate(async () => {
+    const get = async (u) => (await fetch(`/api${u}`)).json(), a = await get(`/audits/${(await get('/businesses/1/audits'))[0].id}`), tone = { done: 'good', review: 'warn', error: 'bad' };
+    return Object.fromEntries((await get('/dict')).agents.map(({ id }) => { const st = a.tasks.filter((t) => t.agent === id).map((t) => t.status); return [id, tone[['error', 'review', 'done'].find((x) => st.includes(x))]]; }));
+  });
+  const same = async (t) => { const [a, b] = [(await scene()).look, await truth()]; must(Object.keys(b).length === 13 && Object.keys(b).every((k) => a[k] === b[k]), t); };
+  await btn('К итогу').click({ timeout: 3000 }).catch(() => {}); await btn('Показать ход').waitFor();
+  await same('после показа состояние агентов как в базе');
+  await btn('Показать ход').click(); await p.waitForSelector('.fly.doc'); must((await scene()).lamp.startsWith('Запись аудита'), 'повтор хода аудита помечен как запись');
+  await p.waitForSelector('.agent.run .bot'); await p.waitForSelector('.fly.find'); await shot('command-live');
+  const cards = await p.evaluate(async () => { const get = async (u) => (await fetch(`/api${u}`)).json(), a = (await get('/businesses/1/audits'))[0].id; return (await get(`/events?audit_id=${a}&limit=500`)).filter((e) => e.type === 'agent.handoff' && e.data.findings).map((e) => e.data.findings); });
+  const labels = await p.locator('.fly.find span').allInnerTexts(); must(labels.length > 0 && labels.every((t) => cards.includes(parseInt(t, 10))), `на карточках в полёте числа из журнала: ${labels[0]}`);
+  await btn('Движение').click();
+  must((await scene()).flying === 0 && await p.evaluate(() => document.documentElement.classList.contains('calm') && document.getAnimations().length === 0), 'кнопка «Движение» останавливает всё');
+  await same('без движения состояние агентов как в базе');
+  await btn('Движение').click(); must(await p.evaluate(() => document.getAnimations().length > 13), 'движение включается обратно');
+
   await p.locator('.agent', { hasText: 'STOCK AUDITOR' }).click(); await dlg().getByText('Передаёт:').waitFor(); step('панель агента: входы, документы, передача');
   await btn('Повторить проверку', dlg()).click(); await p.waitForFunction(() => !document.querySelector('dialog')); await btn('Сформировать отчёт').waitFor(); step('повтор задачи агента');
 
@@ -95,6 +116,8 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await p.locator('.recs tbody tr', { hasText: '5 000' }).waitFor(); step('запись внесена вручную рядом с фото'); await shot('photo');
 
   // sources and settings
+  await go('command'); await p.locator('.core').click(); await field('API-ключ Claude').waitFor(); await btn('Подключить', dlg()).click(); await dlg().getByText('Введите API-ключ').waitFor();
+  await field('API-ключ Claude').fill('sk-ant-x'); await btn('Подключить', dlg()).click(); await dlg().getByText('Без согласия клиента').waitFor(); await p.keyboard.press('Escape'); step('ядро подключается одним окном: ключ и согласие');
   await go('sources'); await btn('Подключить систему').click(); await field('Название').fill('iiko'); await field('Адрес').fill('https://example.iiko.it'); await btn('Сохранить', dlg()).click(); await toast('только на чтение');
   await dlg().getByText('права только на чтение').click(); await btn('Сохранить', dlg()).click(); await p.locator('.conn').waitFor(); step('подключение требует пользователя только для чтения');
   await go('settings/claude'); await p.getByLabel('API-ключ Claude').fill('wrong'); await btn('Сохранить ключ').click(); await toast('sk-ant-'); step('неверный ключ отклонён'); await shot('claude');
@@ -118,6 +141,12 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
     if (shots) await m.screenshot({ path: path.join(shots, `phone-${v.replace('/', '-')}.png`) });
   }
   step('телефон: 13 экранов без горизонтальной прокрутки');
+  await m.goto('about:blank'); await m.goto(`${base}/#/1/command`); await m.waitForSelector('.fly.find', { timeout: 30000 });
+  must(await m.evaluate(() => { const s = document.querySelector('.stage').getBoundingClientRect(), a = [...document.querySelectorAll('.agent, .core, .tray')].map((x) => x.getBoundingClientRect()); return s.top < innerHeight / 2 && a.every((x) => x.left >= s.left && x.right <= s.right) && a.every((x, i) => a.every((y, j) => i === j || x.right <= y.left + 4 || y.right <= x.left + 4 || x.bottom <= y.top + 4 || y.bottom <= x.top + 4)); }), 'телефон: агенты не накрывают друг друга, документы летают');
+  if (shots) await m.screenshot({ path: path.join(shots, 'phone-live.png') });
+  const quiet = await browser.newContext({ storageState: await ctx.storageState(), locale: 'ru-RU', reducedMotion: 'reduce' }), q = await quiet.newPage();
+  await q.goto('about:blank'); await quiet.addInitScript(() => localStorage.removeItem('motion')); await q.goto(`${base}/#/1/command`); await q.waitForSelector('.agent.warn'); await q.waitForTimeout(1200);
+  must(await q.evaluate(() => document.querySelectorAll('.papers > *, .agent.run').length === 0 && document.getAnimations().length === 0), 'если в устройстве движение выключено, экран спокоен');
   await browser.close();
   if (errors.length) throw new Error(`ошибки в браузере:\n${errors.join('\n')}`);
   console.log('готово');

@@ -1,4 +1,6 @@
 // DOM, API, formats, dialogs. Text from documents only ever goes through textContent.
+/** Set by web/page.js when the program runs inside a web page: requests, events, pictures and files go through it. */
+export const WEB = globalThis.AUDIT_WEB || null;
 export const state = { user: null, dict: null, businesses: [], biz: null, claude: null };
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -38,7 +40,7 @@ export class ApiError extends Error { constructor(status, text) { super(text); t
 export async function api(path, { method = 'GET', body, form } = {}) {
   let r;
   try {
-    r = await fetch(`/api${path}`, { method, headers: { ...(method !== 'GET' && { 'X-Audit': '1' }), ...(body !== undefined && { 'Content-Type': 'application/json' }) }, body: form || (body !== undefined ? JSON.stringify(body) : undefined) });
+    r = await (WEB?.fetch || fetch)(`/api${path}`, { method, headers: { ...(method !== 'GET' && { 'X-Audit': '1' }), ...(body !== undefined && { 'Content-Type': 'application/json' }) }, body: form || (body !== undefined ? JSON.stringify(body) : undefined) });
   } catch { throw new ApiError(0, 'Нет связи с сервером. Проверьте, что программа запущена'); }
   const data = await r.json().catch(() => null);
   if (r.ok) return data;
@@ -54,7 +56,7 @@ let source, last = 0, rest = 0;
 /** A hidden tab gives its connection back (browsers allow six per site) and later asks for what it missed. */
 export function live(onState) {
   const open = () => {
-    source = new EventSource(`/api/stream${last ? `?after=${last}` : ''}`);
+    source = new (WEB?.Events || EventSource)(`/api/stream${last ? `?after=${last}` : ''}`);
     source.onopen = () => onState(true);
     source.onerror = () => onState(false);
     source.onmessage = (m) => { const e = JSON.parse(m.data); if (e.id) last = e.id; listeners.forEach((f) => f(e)); };
@@ -102,9 +104,20 @@ export const STATUS = { // text, tone
   uploaded: ['Загружен', 'mute'], processing: ['Обрабатывается', 'run'], waiting_ai: ['Ждёт Claude', 'warn'], rejected: ['Исключён', 'mute'], new: ['Не проверено', 'mute'], ok: ['Работает', 'good'], sync: ['Загрузка', 'run'],
   recognized: ['Распознано', 'mute'], confirmed: ['Подтверждено', 'good'],
 };
-const GLYPH = { good: 'ok', warn: 'warn', bad: 'close', run: 'repeat', mute: 'clock' };
+export const GLYPH = { good: 'ok', warn: 'warn', bad: 'close', run: 'repeat', mute: 'clock' };
 export const badge = (text, tone = 'mute') => h('span', { class: `badge ${tone}` }, icon(GLYPH[tone] || 'clock'), text);
 export const status = (st) => badge(...(STATUS[st] || [st, 'mute']));
+
+// ---------- motion ----------
+const still = matchMedia('(prefers-reduced-motion: reduce)');
+let choice = null; // the person's own choice comes before the setting of the device
+try { choice = localStorage.getItem('motion'); } catch { /* a page without storage */ }
+export const motion = {
+  get on() { return choice ? choice === 'on' : !still.matches; },
+  set on(yes) { choice = yes ? 'on' : 'off'; try { localStorage.setItem('motion', choice); } catch { /* until the page is closed */ } calm(); },
+};
+const calm = () => document.documentElement.classList.toggle('calm', !motion.on);
+still.addEventListener('change', calm); calm();
 
 // ---------- widgets ----------
 export function toast(text, tone = 'info') {
@@ -170,5 +183,15 @@ export const canEdit = () => state.user && state.user.role !== 'viewer';
 export const isAdmin = () => state.user?.role === 'admin';
 export const link = (view, ...args) => `#/${state.biz?.id ?? 0}/${[view, ...args].join('/')}`;
 export const go = (view, ...args) => { location.hash = link(view, ...args); };
-export const download = (path) => { const a = h('a', { href: `/api${path}`, download: '' }); document.body.append(a); a.click(); a.remove(); };
+export const download = (path) => {
+  if (WEB) return WEB.download(`/api${path}`).then((done) => { if (done) toast('Файл сохранён', 'good'); });
+  const a = h('a', { href: `/api${path}`, download: '' }); document.body.append(a); a.click(); a.remove();
+  return null;
+};
+/** An image of the program by its API path. */
+export function picture(path, props) {
+  const img = h('img', WEB ? props : { ...props, src: `/api${path}` });
+  if (WEB) WEB.image(`/api${path}`).then((url) => { img.src = url; }, () => {});
+  return img;
+}
 export const category = (c) => (c ? state.dict.expense_categories[c] || state.dict.income_categories[c] || c : '—');

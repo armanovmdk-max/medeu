@@ -1,13 +1,15 @@
 // Claude, permission of the client, business profile, people, history, backups.
-import { h, fill, api, post, state, icon, button, badge, field, select, check, facts, table, panel, when, num, money, dur, isAdmin, canEdit, toast, ask, dialog, size, label, agent } from '../core.js';
+import { h, fill, api, post, WEB, download, state, icon, button, badge, field, select, check, facts, table, panel, when, num, money, dur, isAdmin, canEdit, toast, ask, dialog, size, label, agent } from '../core.js';
 import { reloadBusinesses, refreshClaude } from '../app.js';
+import { connectClaude } from '../connect.js';
 
-const TABS = [['claude', 'Claude API', true], ['business', 'Предприятие', false], ['users', 'Сотрудники', true], ['history', 'История действий', true], ['backups', 'Резервные копии', true], ['account', 'Мой пароль', false]];
+// The page version has one owner, no password and no API key.
+const TABS = WEB ? [['claude', 'Claude'], ['business', 'Предприятие'], ['copies', 'Копия данных'], ['history', 'История действий']] : [['claude', 'Claude API', true], ['business', 'Предприятие', false], ['users', 'Сотрудники', true], ['history', 'История действий', true], ['backups', 'Резервные копии', true], ['account', 'Мой пароль', false]];
 const ROLES = { viewer: 'Просмотр', auditor: 'Аудитор', admin: 'Администратор' };
 
 export default async function settings({ signal, args, biz }) {
   const tabs = TABS.filter((t) => !t[2] || isAdmin()), cur = tabs.find((t) => t[0] === args[0]) || tabs[0], body = h('div', { class: 'set' });
-  const view = { claude, business, users, history, backups, account }[cur[0]];
+  const view = { claude: WEB ? webClaude : claude, business, users, history, backups, account, copies }[cur[0]];
   await view(body, biz, signal);
   return [h('nav', { class: 'tabset', 'aria-label': 'Настройки' }, tabs.map(([k, t]) => h('a', { class: `tab ${k === cur[0] ? 'on' : ''}`, href: `#/${biz.id}/settings/${k}` }, t))), body];
 }
@@ -36,6 +38,31 @@ async function claude(box, biz) {
       button('Сохранить', async () => { const b = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, k === 'effort' ? el.value : Number(el.value)])); await api('/claude', { method: 'PATCH', body: { ...b, anonymize: anon.input.checked, fallback: fb.input.checked } }); toast('Сохранено', 'good'); await again(); refreshClaude(); }, { kind: 'primary' })),
     panel('Журнал запросов', calls.length ? table([['Время', (x) => when(x.at)], ['Задача', (x) => h('span', null, PURPOSE[x.purpose.split(':')[0]] || x.purpose, x.agent && h('small', null, agent(x.agent).title)), { cls: 'main' }], ['Модель', (x) => x.model], ['Вход', (x) => num(x.input_tokens + x.cache_read_tokens + x.cache_write_tokens), { num: 1 }], ['Выход', (x) => num(x.output_tokens), { num: 1 }], ['Цена, $', (x) => num(x.cost_usd, 4), { num: 1 }], ['Время ответа', (x) => dur(x.ms), { num: 1 }], ['Итог', (x) => (x.status === 'ok' ? 'успешно' : x.status === 'cached' ? 'из сохранённых' : h('span', { class: 'err' }, x.error || x.status))]], calls, { label: 'Журнал запросов к Claude' }) : h('p', { class: 'mute' }, 'Запросов ещё не было.'), h('small', null, 'В журнале нет текста документов и ключа.')));
 }
+/** The page version: Claude answers on the viewer's own account, so there is no key and no price per request. */
+async function webClaude(box, biz) {
+  const c = await api('/claude'), s = c.settings, again = () => webClaude(box, biz), st = await api('/claude/status'), calls = await api('/claude/calls?limit=60');
+  const tier = select([['default', 'Обычная'], ['complex', 'Самая сильная']], s.model === 'complex' ? 'complex' : 'default'), effort = select([['low', 'Низкая'], ['medium', 'Средняя'], ['high', 'Высокая']], ['low', 'medium'].includes(s.effort) ? s.effort : 'high');
+  const anon = check('Обезличивать имена, телефоны, ИИН, счета и карты перед отправкой', { checked: s.anonymize });
+  fill(box,
+    panel('Подключение', h('div', { class: 'row' }, badge(st.problem ? 'Claude не подключён' : 'Claude подключён', st.problem ? 'warn' : 'good')), st.problem && h('p', { class: 'err' }, st.problem), h('p', null, 'Claude отвечает через ваш аккаунт claude.ai. Ключ и отдельная оплата не нужны, запросы идут в счёт лимитов вашего тарифа. При первом запросе claude.ai спросит разрешение.'),
+      h('div', { class: 'row' }, (state.claude?.problem || st.problem) && button('Подключить Claude', connectClaude, { ico: 'plug', kind: 'primary' }), button('Проверить подключение', async () => { const r = await post('/claude/test'); await again(); refreshClaude(); if (!r.ok) throw new Error(r.error); toast(`Claude ответил за ${dur(r.ms)}`, 'good'); }, { ico: 'ok' }), button('Согласие клиента', () => { location.hash = `#/${biz.id}/settings/business`; }))),
+    panel('Модель', h('div', { class: 'three' }, field('Модель Claude', tier, 'Самая сильная точнее читает почерк, но быстрее расходует лимит'), field('Глубина анализа', effort, 'Выше — точнее и дольше')), anon, h('small', null, 'Фотографии обезличить нельзя: для них нужно отдельное согласие.'),
+      button('Сохранить', async () => { await api('/claude', { method: 'PATCH', body: { model: tier.value, effort: effort.value, anonymize: anon.input.checked } }); toast('Сохранено', 'good'); await again(); }, { kind: 'primary' })),
+    panel('Журнал запросов', facts(['Запросов в этом месяце', num(c.month.calls)], ['Ошибок', num(c.month.errors)]), calls.length ? table([['Время', (x) => when(x.at)], ['Задача', (x) => h('span', null, PURPOSE[x.purpose.split(':')[0]] || x.purpose, x.agent && h('small', null, agent(x.agent).title)), { cls: 'main' }], ['Время ответа', (x) => dur(x.ms), { num: 1 }], ['Итог', (x) => (x.status === 'ok' ? 'успешно' : x.status === 'cached' ? 'из сохранённых' : h('span', { class: 'err' }, x.error || x.status))]], calls, { label: 'Журнал запросов к Claude' }) : h('p', { class: 'mute' }, 'Запросов ещё не было.'), h('small', null, 'В журнале нет текста документов. Число токенов claude.ai странице не сообщает.')));
+}
+/** The page version: everything in one file, and back. */
+function copies(box) {
+  const file = h('input', { type: 'file', accept: '.zip', class: 'vh', onchange: () => { if (file.files[0]) back.click(); } });
+  const back = button('Загрузить копию', async () => {
+    if (!file.files[0]) { file.click(); return; }
+    const f = file.files[0]; file.value = '';
+    if (!(await ask('Заменить все данные копией?', `Предприятия, документы и аудиты в этом браузере будут заменены содержимым файла «${f.name}».`, 'Заменить', 'danger'))) return;
+    await api('/web/restore', { method: 'POST', form: f });
+    state.biz = null; await reloadBusinesses(); toast('Данные восстановлены из копии', 'good'); location.hash = '';
+  }, { ico: 'upload' });
+  fill(box, panel('Копия данных', h('p', null, WEB.keeps ? 'Данные лежат в этом браузере и открываются только здесь. Если очистить данные браузера, они исчезнут. Поэтому сохраняйте копию в файл: из неё всё восстановится здесь или на другом устройстве.' : 'Этот браузер не хранит данные после закрытия страницы. Сохраните копию в файл и загрузите её в следующий раз.'),
+    h('div', { class: 'row' }, button('Сохранить копию в файл', () => download('/web/copy'), { kind: 'primary', ico: 'down' }), back, file), h('small', null, 'В копии база и все оригиналы документов. Храните файл как бухгалтерские документы: он не зашифрован.')));
+}
 const PURPOSE = { connection_test: 'Проверка подключения', ocr: 'Распознавание', agent: 'Работа агента', table_mapping: 'Столбцы таблицы' };
 
 async function business(box, biz) {
@@ -46,13 +73,13 @@ async function business(box, biz) {
   const data = check('Клиент разрешил передавать данные документов в Claude (Anthropic) для анализа', { checked: c.data, disabled: !isAdmin() }), img = check('Клиент разрешил передавать фотографии и сканы. Имена на фото обезличить нельзя', { checked: c.images, disabled: !isAdmin() }), person = h('input', { value: c.person || '', maxLength: 200, disabled: !isAdmin(), placeholder: 'Например: владелец, договор № 12' });
   const save = async (body) => { await api(`/businesses/${b.id}`, { method: 'PATCH', body }); await reloadBusinesses(); toast('Сохранено', 'good'); };
   fill(box,
-    panel('Согласие клиента', h('p', null, 'Без согласия данные этого предприятия не покидают сервер. Расчёты и карточки работают и без Claude.'), h('ul', null, h('li', null, 'Отправляются строки таблиц, текст документов и результаты расчётов, нужные для конкретной задачи.'), h('li', null, 'Имена, телефоны, ИИН, счета и карты заменяются метками, если включено обезличивание.'), h('li', null, 'Anthropic обрабатывает данные по условиям вашего договора API. Для модели claude-opus-5-6 запросы и ответы хранятся до 30 дней.')), data, img, field('Кто дал согласие', person), c.at && h('p', { class: 'mute' }, `Записано ${when(c.at)}, ${c.by}`), isAdmin() ? button('Сохранить согласие', async () => { await api(`/businesses/${b.id}/consent`, { method: 'PUT', body: { data: data.input.checked, images: img.input.checked, person: person.value } }); await reloadBusinesses(); toast('Согласие записано', 'good'); refreshClaude(); await business(box, biz); }, { kind: 'primary' }) : h('small', null, 'Согласие отмечает администратор.')),
+    panel('Согласие клиента', h('p', null, `Без согласия данные этого предприятия не покидают ${WEB ? 'этот браузер' : 'сервер'}. Расчёты и карточки работают и без Claude.`), h('ul', null, h('li', null, 'Отправляются строки таблиц, текст документов и результаты расчётов, нужные для конкретной задачи.'), h('li', null, 'Имена, телефоны, ИИН, счета и карты заменяются метками, если включено обезличивание.'), h('li', null, WEB ? 'Claude отвечает через ваш аккаунт claude.ai: действуют условия и настройки этого аккаунта.' : 'Anthropic обрабатывает данные по условиям вашего договора API. Для модели claude-opus-5-6 запросы и ответы хранятся до 30 дней.')), data, img, field('Кто дал согласие', person), c.at && h('p', { class: 'mute' }, `Записано ${when(c.at)}, ${c.by}`), isAdmin() ? button('Сохранить согласие', async () => { await api(`/businesses/${b.id}/consent`, { method: 'PUT', body: { data: data.input.checked, images: img.input.checked, person: person.value } }); await reloadBusinesses(); toast('Согласие записано', 'good'); refreshClaude(); await business(box, biz); }, { kind: 'primary' }) : h('small', null, 'Согласие отмечает администратор.')),
     panel('Предприятие', h('div', { class: 'three' }, field('Название', name), field('Вид бизнеса', kind), field('Валюта', cur)), field('Описание', about), noCogs, canEdit() && button('Сохранить', async () => { await save({ name: name.value, kind: kind.value, currency: cur.value, about: about.value, no_cogs: noCogs.input.checked }); }, { kind: 'primary' })),
     panel('Правила расчёта', h('p', null, 'Если одна продажа есть в нескольких источниках, в расчёт за день берётся первый по списку. Остальные нужны для сверки.'), h('div', { class: 'three' }, pr.map((el, i) => field(`${i + 1}-й источник`, el))), h('fieldset', null, h('legend', null, 'Постоянные расходы'), fx), h('h4', null, 'Пороги проверок'), h('div', { class: 'three' }, th.map((x) => x[1])), canEdit() && button('Сохранить правила', async () => {
       const order = pr.map((el) => el.value); if (new Set(order).size !== order.length) throw new Error('Источники в списке повторяются');
       await save({ sales_priority: order, fixed_categories: fx.filter((x) => x.input.checked).map((x) => x.input.value), thresholds: Object.fromEntries(th.map(([k, el]) => [k, Number(el.querySelector('input').value)])) });
     }, { kind: 'primary' })),
-    b.demo && isAdmin() && panel('DEMO', h('p', null, 'Удаляется только вымышленное предприятие со всеми его данными.'), button('Удалить DEMO', async () => { if (await ask('Удалить DEMO-предприятие?', 'Вымышленные документы, аудиты и карточки будут стёрты. Реальные предприятия не затрагиваются.', 'Удалить', 'danger')) { await api(`/businesses/${b.id}`, { method: 'DELETE' }); location.hash = ''; location.reload(); } }, { kind: 'danger' })));
+    b.demo && isAdmin() && panel('DEMO', h('p', null, 'Удаляется только вымышленное предприятие со всеми его данными.'), button('Удалить DEMO', async () => { if (await ask('Удалить DEMO-предприятие?', 'Вымышленные документы, аудиты и карточки будут стёрты. Реальные предприятия не затрагиваются.', 'Удалить', 'danger')) { await api(`/businesses/${b.id}`, { method: 'DELETE' }); state.biz = null; await reloadBusinesses(); location.hash = ''; } }, { kind: 'danger' })));
 }
 
 async function users(box) {

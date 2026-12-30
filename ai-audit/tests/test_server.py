@@ -1,12 +1,19 @@
 """The server as the user starts it: `python -m audit serve`."""
 
+import contextlib
 import json
+import os
+import random
+import re
+import socket
+import subprocess
+import sys
 import threading
 import time
 
 import httpx
 
-from tests.server import running
+from tests.server import ROOT, running
 
 
 def _read(url, cookies, got, stop, after=0):
@@ -70,3 +77,53 @@ def _quiet(fn, *a):
         fn(*a)
     except httpx.HTTPError:
         pass
+
+
+def test_double_click_starts_once(tmp_path):
+    """Two quick clicks start one program on the next free port; a slow one is waited for, never started twice."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AUDIT_", "ANTHROPIC_"))} | {"AUDIT_DATA_DIR": str(tmp_path / "data"), "AUDIT_BACKUP_HOURS": "0", "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+    logs = [tmp_path / f"{i}.txt" for i in range(2)]
+    text = [""] * 2
+    with socket.socket() as other:
+        for port in random.sample(range(20000, 30000), 50):  # below the ports the system gives to the tests running beside
+            with contextlib.suppress(OSError):
+                other.bind(("127.0.0.1", port))
+                break
+        other.listen()
+        env["AUDIT_PORT"] = str(other.getsockname()[1])
+        cmd = [sys.executable, "-m", "audit", "start", "--no-browser"]
+        with logs[0].open("wb") as a, logs[1].open("wb") as b:
+            both = [subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=f, stderr=f) for f in (a, b)]
+            try:
+                for _ in range(900):
+                    text = [x.read_text(encoding="utf-8") for x in logs]
+                    if any("Готово" in t for t in text) and any(p.poll() is not None for p in both):
+                        break
+                    time.sleep(0.1)
+                main = 0 if "Готово" in text[0] else 1
+                assert both[main].poll() is None and both[1 - main].poll() == 0, text
+                url = re.search(r"http://127\.0\.0\.1:(\d+)", text[main])
+                assert int(url[1]) > int(env["AUDIT_PORT"]) and f"уже работает: {url[0]}" in text[1 - main]
+                assert httpx.get(f"{url[0]}/api/health", trust_env=False).json()["app"] == "ai-audit"
+                third = subprocess.run([*cmd[:3], "serve"], cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+                assert third.returncode == 1 and url[0] in third.stdout
+            finally:
+                for p in both:
+                    p.kill()
+                    p.wait(20)
+
+
+def test_another_program_on_the_port_is_not_ours():
+    """An answer that is not HTTP must not stop the wait for our server: the browser would never open."""
+    from audit.cli import _answers
+
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        def echo() -> None:
+            conn, _ = other.accept()
+            with conn:
+                conn.sendall(conn.recv(4096))
+
+        t = threading.Thread(target=echo, daemon=True)
+        t.start()
+        assert _answers(f"http://127.0.0.1:{other.getsockname()[1]}") is False
+        t.join(5)
