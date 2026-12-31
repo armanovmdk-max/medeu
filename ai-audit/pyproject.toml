@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 testpaths = ["tests"]
 addopts = "-q -m \"not live and not ui\""
 asyncio_mode = "auto"
+faulthandler_timeout = 180  # a test that hangs shows where it waits
 markers = [
   "live: calls the real Claude API and spends money (needs AUDIT_ANTHROPIC_API_KEY; run with: pytest -m live -o addopts=\"\")",
   "ui: headless-browser pass over every section (needs Node.js + playwright)",

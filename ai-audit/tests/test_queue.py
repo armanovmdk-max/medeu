@@ -57,3 +57,41 @@ async def test_stop_returns_after_the_threads(env):
     await asyncio.sleep(0.2)
     await q.stop()
     assert done == [7] and q.depth()["queued"] == 1, "an interrupted job continues after a restart"
+
+
+async def test_stop_is_not_lost_when_a_job_arrives_at_the_same_moment(env):
+    """On Python 3.11 the program could hang on closing: `asyncio.wait_for` swallowed the cancellation."""
+    for steps in range(6):
+        q = JobQueue(2)
+        await q.start()
+        await asyncio.sleep(0.02)
+        q._wake.set()
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        await _stops(q, f"{steps} steps after the job")
+
+
+async def test_stop_is_not_lost_when_a_job_is_cancelled_at_the_same_moment(env):
+    for steps in range(6):
+        q, live = JobQueue(1), asyncio.Event()
+
+        async def handler(ref, _payload):
+            live.set()
+            await asyncio.sleep(30)
+        q.register("x", handler)
+        await q.start()
+        q.enqueue("x", steps)
+        await asyncio.wait_for(live.wait(), 5)
+        q.cancel("x", steps)
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        await _stops(q, f"{steps} steps after the cancel")
+        assert q.depth() == {"queued": 0, "running": 0}, "a job cancelled by a person does not come back"
+
+
+async def _stops(q, when):
+    tasks, stop = list(q._tasks), asyncio.ensure_future(q.stop())
+    done, _ = await asyncio.wait({stop}, timeout=3)
+    for t in tasks:  # so that a failure does not hang the test itself
+        t.cancel()
+    assert done, f"the queue did not stop: {when}"

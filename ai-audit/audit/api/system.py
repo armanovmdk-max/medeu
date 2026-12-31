@@ -401,7 +401,8 @@ async def stream(request: Request, u: Viewer, after: int = 0) -> StreamingRespon
             idle = 0
             while not stop.is_set():
                 try:
-                    e = await asyncio.wait_for(q.get(), 1)
+                    async with asyncio.timeout(1):
+                        e = await q.get()
                 except TimeoutError:
                     idle += 1
                     if idle % 15 == 0:
