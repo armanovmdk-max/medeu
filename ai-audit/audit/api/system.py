@@ -7,22 +7,27 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import func, select
 
 from audit.ai import client as cl
 from audit.ai import pricing
 from audit.api.deps import Admin, Auditor, Route, Svc, Viewer, act, allowed, business, owned
-from audit.connectors.service import SYSTEMS, schedule
+from audit.connectors import control, guide
+from audit.connectors.folder import check_folder
+from audit.connectors.service import SYSTEMS, next_time, plan_of, schedule, schedule_probe
 from audit.connectors.transport import ConnectorError, check_address
-from audit.core import vault
+from audit.core import safety, vault
 from audit.core.config import get_settings
 from audit.core.events import as_dict, bus
-from audit.db.models import ApiCall, Connection, Event
+from audit.db.models import ApiCall, Connection, Event, Plan, utcnow
 from audit.db.session import session_scope
+from audit.engine import taxonomy as tx
+from audit.reports import export
 from audit.reports.build import plain
 
 router = APIRouter(prefix="/api", route_class=Route)
@@ -30,9 +35,9 @@ router = APIRouter(prefix="/api", route_class=Route)
 
 # ---------- external systems ----------
 class ConnectionIn(BaseModel):
-    system: str = Field(pattern="^(1c|iiko)$")
+    system: str = Field(pattern="^(1c|iiko|folder)$")
     name: str = Field(min_length=1, max_length=200)
-    base_url: str = Field(min_length=8, max_length=500)
+    base_url: str = Field(min_length=2, max_length=500, description="адрес сервера или путь к папке")
     login: str = Field("", max_length=200)
     password: SecretStr = SecretStr("")
     config: dict[str, Any] = {}
@@ -41,7 +46,7 @@ class ConnectionIn(BaseModel):
 
 class ConnectionPatch(BaseModel):
     name: str | None = Field(None, min_length=1, max_length=200)
-    base_url: str | None = Field(None, min_length=8, max_length=500)
+    base_url: str | None = Field(None, min_length=2, max_length=500)
     login: str | None = Field(None, max_length=200)
     password: SecretStr | None = None
     config: dict[str, Any] | None = None
@@ -53,14 +58,29 @@ class SyncIn(BaseModel):
     datasets: list[str] = []
 
 
-def _conn(c: Connection) -> dict[str, Any]:
-    return {"id": c.id, "system": c.system, "name": c.name, "base_url": c.base_url, "login": c.login, "config": c.config or {}, "status": c.status, "status_text": c.status_text, "checked_at": c.checked_at,
+class PlanIn(BaseModel):
+    every: str = Field("", pattern="^(|hour|day|week)$")
+    at: str = Field("04:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    months: int = Field(3, ge=1, le=12)
+    audit: bool = True
+    use_ai: bool = False
+
+
+class ControlIn(BaseModel):
+    month: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    kind: str
+    value: Decimal | None = Field(None, ge=-Decimal(10) ** 13, le=Decimal(10) ** 13)
+
+
+def _conn(c: Connection, p: Plan | None = None) -> dict[str, Any]:
+    auto = {"every": p.every, "at": p.at, "months": p.months, "audit": p.audit, "use_ai": p.use_ai, "next_at": p.next_at if p.every else None, "last": p.last or {}, "waiting": bool(p.run)} if p else None
+    return {"plan": auto, "access": (p.access or None) if p else None, "id": c.id, "system": c.system, "name": c.name, "base_url": c.base_url, "login": c.login, "config": c.config or {}, "status": c.status, "status_text": c.status_text, "checked_at": c.checked_at,
             "synced_at": c.synced_at, "datasets": SYSTEMS[c.system].datasets}
 
 
-def _address(url: str) -> str:
+def _address(system: str, url: str) -> str:
     try:
-        return check_address(url, resolve=False)
+        return str(check_folder(url)) if system == "folder" else check_address(url, resolve=False)
     except ConnectorError as e:
         raise HTTPException(422, str(e)) from e
 
@@ -69,15 +89,15 @@ def _address(url: str) -> str:
 def connections(business_id: int, u: Viewer) -> list[dict]:
     business(u, business_id)
     with session_scope() as db:
-        return [_conn(c) for c in db.scalars(select(Connection).where(Connection.business_id == business_id).order_by(Connection.id))]
+        return [_conn(c, p) for c, p in db.execute(select(Connection, Plan).outerjoin(Plan, Plan.connection_id == Connection.id).where(Connection.business_id == business_id).order_by(Connection.id))]
 
 
 @router.post("/businesses/{business_id}/connections")
 def add_connection(business_id: int, body: ConnectionIn, u: Admin) -> dict:
     business(u, business_id)
-    if not body.read_only_user:
+    if body.system != "folder" and not body.read_only_user:
         raise HTTPException(422, "Создайте в системе отдельного пользователя с правами только на чтение и отметьте это")
-    url = _address(body.base_url)
+    url = _address(body.system, body.base_url)
     with session_scope() as db:
         c = Connection(business_id=business_id, system=body.system, name=body.name, base_url=url, login=body.login, config=body.config)
         db.add(c)
@@ -92,9 +112,9 @@ def add_connection(business_id: int, body: ConnectionIn, u: Admin) -> dict:
 @router.patch("/connections/{connection_id}")
 def edit_connection(connection_id: int, body: ConnectionPatch, u: Admin) -> dict:
     c0 = owned(u, Connection, connection_id)
-    url = _address(body.base_url) if body.base_url else None
+    url = _address(c0.system, body.base_url) if body.base_url else None
     # a saved password is never sent to a new address: it must be typed again
-    if url and url != c0.base_url and not (body.password and body.password.get_secret_value()):
+    if c0.system != "folder" and url and url != c0.base_url and not (body.password and body.password.get_secret_value()):
         raise HTTPException(422, "Адрес изменён: введите пароль заново")
     if body.password and body.password.get_secret_value():
         vault.put(c0.secret_name, body.password.get_secret_value())
@@ -103,10 +123,13 @@ def edit_connection(connection_id: int, body: ConnectionPatch, u: Admin) -> dict
         for k in ("name", "login", "config"):
             if (v := getattr(body, k)) is not None:
                 setattr(c, k, v)
+        p = db.get(Plan, connection_id)
+        if url and p and url != c.base_url:  # what was seen and what could be read there says nothing about the new place
+            p.seen, p.access = {}, {}
         if url:
             c.base_url = url
         c.status, c.status_text = "new", ""
-        out = _conn(c)
+        out = _conn(c, p)
     act(u, "connection.edit", c0.business_id, id=connection_id)
     return out
 
@@ -128,6 +151,74 @@ async def test_connection(connection_id: int, u: Auditor, svc: Svc) -> dict:
     return await svc.conn.test(connection_id)
 
 
+@router.post("/connections/{connection_id}/probe")
+def probe(connection_id: int, u: Auditor, svc: Svc) -> dict:
+    """Reads two weeks of every section and saves nothing. The result comes with the connection."""
+    c = owned(u, Connection, connection_id)
+    if c.status == "sync":
+        raise HTTPException(409, "Идёт загрузка. Дождитесь её окончания")
+    schedule_probe(svc.queue, connection_id)
+    act(u, "connection.probe", c.business_id, id=connection_id)
+    return {"ok": True}
+
+
+@router.put("/connections/{connection_id}/plan")
+def set_plan(connection_id: int, body: PlanIn, u: Admin) -> dict:
+    """Automatic loads. The first one comes at the chosen time; missed ones are done after the start of the program."""
+    c0 = owned(u, Connection, connection_id)
+    with session_scope() as db:
+        p = plan_of(db, connection_id)
+        for k, v in body.model_dump().items():
+            setattr(p, k, v)
+        p.next_at, p.attempts = next_time(p), 0
+        out = _conn(db.get(Connection, connection_id), p)
+    act(u, "connection.plan", c0.business_id, id=connection_id, **body.model_dump())
+    return out
+
+
+@router.get("/connections/{connection_id}/control")
+def control_totals(connection_id: int, u: Viewer) -> dict:
+    owned(u, Connection, connection_id)
+    with session_scope() as db:
+        return control.totals(db, db.get(Connection, connection_id))
+
+
+@router.put("/connections/{connection_id}/control")
+def set_control(connection_id: int, body: ControlIn, u: Auditor) -> dict:
+    """A total from the report of the client's own system. Empty removes it."""
+    c = owned(u, Connection, connection_id)
+    if body.kind not in tx.KINDS:
+        raise HTTPException(422, "Неизвестный вид записи")
+    with session_scope() as db:
+        p = plan_of(db, connection_id)
+        said = {k: v for k, v in (p.control or {}).items() if k != f"{body.month}|{body.kind}"}
+        if body.value is not None:
+            said[f"{body.month}|{body.kind}"] = {"value": str(body.value), "by": u.login, "at": utcnow().isoformat()}
+        p.control = said
+        db.flush()
+        out = control.totals(db, db.get(Connection, connection_id))
+    act(u, "connection.control", c.business_id, id=connection_id, month=body.month, kind=body.kind, value=body.value)
+    return out
+
+
+@router.get("/guides")
+def guides(_: Viewer) -> dict:
+    return guide.guides()
+
+
+@router.get("/guides/{key}/pdf")
+def guide_pdf(key: str, _: Viewer) -> Response:
+    """A sheet that is sent to the client or to the administrator of 1C or iiko."""
+    if key not in guide.GUIDES:
+        raise HTTPException(404, "Инструкции нет")
+    return Response(export.guide_pdf(guide.guides()[key]), media_type=export.MIME["pdf"], headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(guide.FILE[key])}.pdf"})
+
+
+@router.get("/safety")
+def data_safety(_: Admin) -> list[dict]:
+    return safety.report()
+
+
 @router.post("/connections/{connection_id}/sync")
 def sync(connection_id: int, body: SyncIn, u: Auditor, svc: Svc) -> dict:
     c = owned(u, Connection, connection_id)
@@ -135,6 +226,8 @@ def sync(connection_id: int, body: SyncIn, u: Auditor, svc: Svc) -> dict:
         raise HTTPException(422, "Проверьте период: не больше трёх лет, начало раньше конца")
     if set(body.datasets) - set(SYSTEMS[c.system].datasets):
         raise HTTPException(422, "Неизвестный раздел")
+    if c.status == "sync":
+        raise HTTPException(409, "Загрузка уже идёт. Дождитесь её окончания")
     schedule(svc.queue, connection_id, body.period_from, body.period_to, body.datasets)
     act(u, "connection.sync", c.business_id, id=connection_id, period=[body.period_from, body.period_to])
     return {"ok": True}

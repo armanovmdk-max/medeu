@@ -24,12 +24,25 @@ class Pull:
     at: date | None = None  # balances: the complete state of the system on this day
 
 
+# what the audit finds with a section: tells the client why it is asked for
+USE = {
+    "sales": "Выручка, наценка, себестоимость проданного, падение продаж", "refunds": "Возвраты без причины и по одному сотруднику", "voids": "Отмены после заказа", "discounts": "Скидки сверх правил",
+    "purchases": "Рост закупочных цен, дубли накладных, недовоз", "expenses": "Расходы и их рост", "payroll": "Доля зарплаты, выплаты без смен", "writeoffs": "Списания сверх нормы", "transfers": "Товар, пропавший между складами",
+    "inventory": "Недостачи и излишки", "cash": "Кассовые разрывы, выдачи без основания", "bank": "Сверка кассы и выручки с банком", "stock": "Замороженные остатки, минусы, расхождение с фактом", "debts": "Кто должен вам и кому должны вы",
+    "osv": "Сверка итогов с бухгалтерией", "recipes": "Перерасход продуктов против техкарт", "shifts": "Нагрузка смен, зарплата против явок", "actions": "Рискованные действия в кассовой программе",
+}
+
+
 class Connector(ABC):
     system: str
     datasets: dict[str, str]
 
     @abstractmethod
     async def test(self) -> str: ...
+
+    async def alive(self) -> None:
+        """Raises when the whole server is unavailable, not one of its sections."""
+        await self.test()
 
     @abstractmethod
     def pull(self, dataset: str, start: date, end: date) -> AsyncIterator[Pull]: ...

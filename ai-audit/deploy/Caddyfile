@@ -1,0 +1,8 @@
+# The certificate is received and renewed by itself. The address must point to this server.
+{$AUDIT_DOMAIN} {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy audit:8100 {
+		flush_interval -1
+	}
+}

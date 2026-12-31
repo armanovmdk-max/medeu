@@ -1,7 +1,8 @@
 // Walks the real interface against a real server: every button must do real work.
 const { chromium, devices } = require('playwright');
+const fs = require('fs');
 const path = require('path');
-const [, , base, dir, shots] = process.argv;
+const [, , base, dir, shots, fake, box] = process.argv;
 const errors = [];
 const step = (t) => console.log(`ok  ${t}`);
 const must = (c, t) => { if (!c) throw new Error(t); step(t); };
@@ -143,13 +144,27 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   // sources and settings
   await go('command'); await p.locator('.core').click(); await field('API-ключ Claude').waitFor(); await btn('Подключить', dlg()).click(); await dlg().getByText('Введите API-ключ').waitFor();
   await field('API-ключ Claude').fill('sk-ant-x'); await btn('Подключить', dlg()).click(); await dlg().getByText('Без согласия клиента').waitFor(); await p.keyboard.press('Escape'); step('ядро подключается одним окном: ключ и согласие');
-  await go('sources'); await btn('Подключить систему').click(); await field('Название').fill('iiko'); await field('Адрес').fill('https://example.iiko.it'); await btn('Сохранить', dlg()).click(); await toast('только на чтение');
+  await go('sources'); must(await p.locator('.give li').count() === 3, 'инструкции для клиента: 1С, iiko, выгрузки');
+  const [sheet] = await Promise.all([p.waitForEvent('download'), p.locator('.give .btn').first().click()]); must(fs.readFileSync(await sheet.path()).subarray(0, 5).toString() === '%PDF-', 'инструкция скачивается в PDF');
+  await btn('Подключить систему').click(); await field('Название').fill('iiko, залы'); await field('Адрес').fill(fake); await field('Пользователь').fill('audit'); await field('Пароль').fill('123'); await btn('Сохранить', dlg()).click(); await toast('только на чтение');
   await dlg().getByText('права только на чтение').click(); await btn('Сохранить', dlg()).click(); await p.locator('.conn').waitFor(); step('подключение требует пользователя только для чтения');
+  await btn('Проверить').click(); await p.getByText('Проверка разделов').waitFor(); must(await p.locator('.conn .sections li').count() === 13, 'проверен каждый раздел iiko');
+  await btn('Текст для администратора').click(); must((await dlg().locator('textarea').inputValue()).includes('Не читаются разделы'), 'готов текст о том, чего не хватает'); await p.keyboard.press('Escape');
+  await btn('Автозагрузка').click(); await field('Загружать данные').selectOption('day'); await btn('Сохранить', dlg()).click(); await p.getByText('Каждый день в 04:00').waitFor(); step('загрузка по расписанию включена');
+  await btn('Загрузить данные').click(); await btn('Загрузить', dlg()).click(); await p.getByText('Загружено записей').waitFor(); await btn('Сверить итоги').click(); await dlg().locator('tbody input').first().waitFor();
+  await dlg().locator('tbody input').first().fill('1'); await dlg().locator('tbody input').first().press('Tab'); await dlg().getByText('расхождение').waitFor(); step('данные iiko загружены, расхождение итогов видно'); await p.keyboard.press('Escape');
+  await btn('Подключить систему').click(); await field('Система').selectOption('folder'); await field('Название').fill('Выгрузки'); await field('Папка на компьютере, где работает программа').fill(box); await btn('Сохранить', dlg()).click(); await btn('Забрать новые файлы').click(); await p.getByText('1 новый файл').first().waitFor(); step('файл забран из папки обмена'); await shot('sources');
+  await go('settings/safety'); must(await p.locator('.sections li').count() === 6, 'хранение данных: каждый пункт с оценкой');
   await go('settings/claude'); await p.getByLabel('API-ключ Claude').fill('wrong'); await btn('Сохранить ключ').click(); await toast('sk-ant-'); step('неверный ключ отклонён'); await shot('claude');
   await go('settings/business'); await p.getByText('Клиент разрешил передавать данные').click(); await btn('Сохранить согласие').click(); await toast('Укажите, кто дал согласие'); step('согласие требует указать, кто его дал');
   await go('settings/users'); await btn('Добавить').click(); await field('Логин').fill('viewer1'); await field('Роль').selectOption('viewer'); await field('Пароль').fill('viewer-password'); await dlg().getByText('Проверка интерфейса').click(); await btn('Сохранить', dlg()).click(); await p.locator('td', { hasText: 'viewer1' }).waitFor(); step('сотрудник добавлен');
   await go('settings/backups'); await btn('Создать копию').click(); await toast('Копия создана'); step('резервная копия');
   await go('settings/history'); await p.locator('td', { hasText: 'Добавлен сотрудник' }).first().waitFor(); step('история действий');
+
+  // a client leaves: everything of theirs is erased, the others stay
+  const gone = await p.evaluate(async () => (await (await fetch('/api/businesses', { method: 'POST', headers: { 'X-Audit': '1', 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Бывший клиент', kind: 'cafe' }) })).json()).id);
+  await p.reload(); await p.locator('.side option', { hasText: 'Бывший клиент' }).waitFor({ state: 'attached' }); await p.evaluate((id) => { location.hash = `#/${id}/settings/business`; }, gone); await btn('Удалить предприятие и все данные').click(); await field('Введите название: Бывший клиент').fill('Другое'); await btn('Удалить навсегда', dlg()).click(); await toast('Название не совпадает');
+  await field('Введите название: Бывший клиент').fill('Бывший клиент'); await btn('Удалить навсегда', dlg()).click(); await toast('Удалено'); must(await p.locator('.side option', { hasText: 'Бывший клиент' }).count() === 0 && await p.locator('.side option').count() > 0, 'данные клиента удаляются только по точному названию');
 
   // a viewer only reads
   await btn('Выйти').click(); await p.waitForSelector('.auth'); await p.getByLabel('Логин').fill('viewer1'); await p.getByLabel('Пароль').fill('viewer-password'); await p.locator('.auth .primary').click(); await p.waitForSelector('.stage');

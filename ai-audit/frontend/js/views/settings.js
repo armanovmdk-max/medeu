@@ -4,12 +4,12 @@ import { reloadBusinesses, refreshClaude } from '../app.js';
 import { connectClaude } from '../connect.js';
 
 // The page version has one owner, no password and no API key.
-const TABS = WEB ? [['claude', 'Claude'], ['business', 'Предприятие'], ['copies', 'Копия данных'], ['history', 'История действий']] : [['claude', 'Claude API', true], ['business', 'Предприятие', false], ['users', 'Сотрудники', true], ['history', 'История действий', true], ['backups', 'Резервные копии', true], ['account', 'Мой пароль', false]];
+const TABS = WEB ? [['claude', 'Claude'], ['business', 'Предприятие'], ['copies', 'Копия данных'], ['history', 'История действий']] : [['claude', 'Claude API', true], ['business', 'Предприятие', false], ['users', 'Сотрудники', true], ['history', 'История действий', true], ['backups', 'Резервные копии', true], ['safety', 'Безопасность', true], ['account', 'Мой пароль', false]];
 const ROLES = { viewer: 'Просмотр', auditor: 'Аудитор', admin: 'Администратор' };
 
 export default async function settings({ signal, args, biz }) {
   const tabs = TABS.filter((t) => !t[2] || isAdmin()), cur = tabs.find((t) => t[0] === args[0]) || tabs[0], body = h('div', { class: 'set' });
-  const view = { claude: WEB ? webClaude : claude, business, users, history, backups, account, copies }[cur[0]];
+  const view = { claude: WEB ? webClaude : claude, business, users, history, backups, safety, account, copies }[cur[0]];
   await view(body, biz, signal);
   return [h('nav', { class: 'tabset', 'aria-label': 'Настройки' }, tabs.map(([k, t]) => h('a', { class: `tab ${k === cur[0] ? 'on' : ''}`, href: `#/${biz.id}/settings/${k}` }, t))), body];
 }
@@ -80,7 +80,16 @@ async function business(box, biz) {
       const order = pr.map((el) => el.value); if (new Set(order).size !== order.length) throw new Error('Источники в списке повторяются');
       await save({ sales_priority: order, fixed_categories: fx.filter((x) => x.input.checked).map((x) => x.input.value), thresholds: Object.fromEntries(th.map(([k, el]) => [k, Number(el.querySelector('input').value)])) });
     }, { kind: 'primary' })),
-    b.demo && isAdmin() && panel('DEMO', h('p', null, 'Удаляется только вымышленное предприятие со всеми его данными.'), button('Удалить DEMO', async () => { if (await ask('Удалить DEMO-предприятие?', 'Вымышленные документы, аудиты и карточки будут стёрты. Реальные предприятия не затрагиваются.', 'Удалить', 'danger')) { await api(`/businesses/${b.id}`, { method: 'DELETE' }); state.biz = null; await reloadBusinesses(); location.hash = ''; } }, { kind: 'danger' })));
+    b.demo && isAdmin() && panel('DEMO', h('p', null, 'Удаляется только вымышленное предприятие со всеми его данными.'), button('Удалить DEMO', async () => { if (await ask('Удалить DEMO-предприятие?', 'Вымышленные документы, аудиты и карточки будут стёрты. Реальные предприятия не затрагиваются.', 'Удалить', 'danger')) { await api(`/businesses/${b.id}`, { method: 'DELETE' }); state.biz = null; await reloadBusinesses(); location.hash = ''; } }, { kind: 'danger' })),
+    !b.demo && isAdmin() && panel('Удаление данных клиента', h('p', null, 'Когда работа закончена и клиент просит удалить свои данные. Стираются документы, оригиналы, фотографии, аудиты, отчёты и пароли подключений этого предприятия. В 1С, iiko и папках клиента ничего не меняется.'), button('Удалить предприятие и все данные', () => erase(b), { kind: 'danger' })));
+}
+/** Deleting for good: the name must be typed. */
+function erase(b) {
+  const name = h('input', { autocomplete: 'off', placeholder: b.name }), copies = check('Стереть и из резервных копий: старые копии всех предприятий заменит одна новая', { checked: true });
+  const d = dialog('Удалить данные клиента', [h('p', null, 'Восстановить их будет нельзя. Если отчёты ещё нужны, сначала сохраните их в разделе «Отчёты».'), field(`Введите название: ${b.name}`, name), !WEB && copies], { actions: [button('Отмена', () => d.close()), button('Удалить навсегда', async () => {
+    const r = await post(`/businesses/${b.id}/erase`, { name: name.value, copies: !WEB && copies.input.checked });
+    d.close(); state.biz = null; await reloadBusinesses(); location.hash = ''; toast(`Удалено документов: ${r.documents}, записей: ${r.records}`, 'good');
+  }, { kind: 'danger' })] });
 }
 
 async function users(box) {
@@ -99,10 +108,14 @@ async function history(box) {
   const rows = await api('/actions?limit=200'), names = Object.fromEntries(state.businesses.map((b) => [b.id, b.name]));
   fill(box, panel('История действий', table([['Время', (a) => when(a.at)], ['Кто', (a) => a.user], ['Действие', (a) => ACTIONS[a.action] || a.action, { cls: 'main' }], ['Предприятие', (a) => names[a.business_id] || '—'], ['Подробности', (a) => Object.entries(a.details || {}).filter(([, v]) => v !== null && v !== '').map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : v}`).join('; ')]], rows, { label: 'История действий' })));
 }
-const ACTIONS = { setup: 'Создан администратор', login: 'Вход', password: 'Смена пароля', 'business.add': 'Добавлено предприятие', 'business.edit': 'Изменены настройки предприятия', consent: 'Согласие на передачу данных', demo: 'Создано DEMO', 'demo.delete': 'Удалено DEMO', 'audit.start': 'Запуск аудита', 'audit.pause': 'Аудит приостановлен', 'audit.resume': 'Аудит продолжен', 'audit.stop': 'Аудит остановлен', 'audit.retry': 'Повторная проверка', 'audit.report': 'Пересборка отчёта', 'task.stop': 'Остановка задачи', 'task.retry': 'Повтор задачи', 'finding.decision': 'Решение по карточке', 'report.export': 'Экспорт отчёта', 'connection.add': 'Добавлено подключение', 'connection.edit': 'Изменено подключение', 'connection.delete': 'Удалено подключение', 'connection.sync': 'Загрузка из системы', 'claude.key': 'Сохранён ключ Claude', 'claude.key.delete': 'Удалён ключ Claude', 'claude.settings': 'Настройки Claude', 'claude.test': 'Проверка Claude', 'journal.add': 'Создан журнал', 'journal.edit': 'Изменён журнал', 'user.add': 'Добавлен сотрудник', 'user.edit': 'Изменён сотрудник', backup: 'Резервная копия', 'document.upload': 'Загрузка документов', 'document.edit': 'Изменено описание документа', 'document.mapping': 'Соответствие столбцов', 'document.process': 'Повторное чтение документа', 'document.reject': 'Документ исключён', 'document.restore': 'Документ возвращён', 'document.confirm': 'Подтверждены записи документа', 'record.add': 'Добавлена запись', 'record.edit': 'Изменена запись' };
+const ACTIONS = { setup: 'Создан администратор', login: 'Вход', password: 'Смена пароля', 'business.add': 'Добавлено предприятие', 'business.edit': 'Изменены настройки предприятия', consent: 'Согласие на передачу данных', demo: 'Создано DEMO', 'demo.delete': 'Удалено DEMO', 'audit.start': 'Запуск аудита', 'audit.pause': 'Аудит приостановлен', 'audit.resume': 'Аудит продолжен', 'audit.stop': 'Аудит остановлен', 'audit.retry': 'Повторная проверка', 'audit.report': 'Пересборка отчёта', 'task.stop': 'Остановка задачи', 'task.retry': 'Повтор задачи', 'finding.decision': 'Решение по карточке', 'report.export': 'Экспорт отчёта', 'connection.add': 'Добавлено подключение', 'connection.edit': 'Изменено подключение', 'connection.delete': 'Удалено подключение', 'connection.sync': 'Загрузка из системы', 'connection.probe': 'Проверка доступа', 'connection.plan': 'Изменена автозагрузка', 'connection.control': 'Сверка итогов', 'business.erase': 'Удалены данные клиента', 'claude.key': 'Сохранён ключ Claude', 'claude.key.delete': 'Удалён ключ Claude', 'claude.settings': 'Настройки Claude', 'claude.test': 'Проверка Claude', 'journal.add': 'Создан журнал', 'journal.edit': 'Изменён журнал', 'user.add': 'Добавлен сотрудник', 'user.edit': 'Изменён сотрудник', backup: 'Резервная копия', 'document.upload': 'Загрузка документов', 'document.edit': 'Изменено описание документа', 'document.mapping': 'Соответствие столбцов', 'document.process': 'Повторное чтение документа', 'document.reject': 'Документ исключён', 'document.restore': 'Документ возвращён', 'document.confirm': 'Подтверждены записи документа', 'record.add': 'Добавлена запись', 'record.edit': 'Изменена запись' };
 async function backups(box) {
   const b = await api('/backups');
   fill(box, panel(null, h('div', { class: 'bar' }, h('h2', null, 'Резервные копии'), button('Создать копию', async () => { await post('/backups'); toast('Копия создана', 'good'); await backups(box); }, { kind: 'primary' })), h('p', null, b.every_hours ? `Автоматически каждые ${b.every_hours} ч, хранится копий: ${b.keep}.` : 'Автоматическое копирование выключено.'), h('p', { class: 'mute' }, `Папка на сервере: ${b.folder}. Ключ шифрования в копию не входит: храните его отдельно.`), b.items.length ? table([['Копия', (x) => x.name, { cls: 'main' }], ['Создана', (x) => when(x.at || x.created_at)], ['Размер', (x) => (x.size ? size(x.size) : '—'), { num: 1 }]], b.items, { label: 'Копии' }) : h('p', { class: 'mute' }, 'Копий пока нет.'), h('small', null, 'Восстановление: остановите сервер и выполните «python -m audit restore имя-копии».')));
+}
+async function safety(box) {
+  const rows = await api('/safety'), tone = { good: ['в порядке', 'good'], warn: ['исправьте', 'warn'], bad: ['опасно', 'bad'], info: ['совет', 'mute'] };
+  fill(box, panel('Как хранятся данные клиентов', h('ul', { class: 'plain sections' }, rows.map((x) => h('li', null, badge(...tone[x.state]), h('div', null, h('b', null, x.title), h('p', null, x.text)))))));
 }
 async function account(box) {
   const old = h('input', { type: 'password', autocomplete: 'current-password' }), n = h('input', { type: 'password', autocomplete: 'new-password' });

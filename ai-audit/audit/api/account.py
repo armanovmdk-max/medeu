@@ -59,6 +59,13 @@ def _local(request: Request) -> bool:
     return ip.is_loopback and not proxied and (request.url.hostname or "") in ("localhost", "127.0.0.1", "::1")
 
 
+def _visitor(request: Request) -> str:
+    """Address for counting failed attempts. Behind a proxy all visitors would share one, and a stranger could lock everybody out."""
+    if get_settings().behind_proxy and (via := request.headers.get("x-forwarded-for")):
+        return via.split(",")[-1].strip()[:60]  # the last one is written by the proxy itself
+    return request.client.host if request.client else ""
+
+
 def _user(u: User) -> dict:
     return {"id": u.id, "login": u.login, "name": u.name, "role": u.role, "active": u.active}
 
@@ -85,7 +92,7 @@ def session_info(request: Request) -> dict:
 
 @router.post("/setup")
 def setup(body: Setup, request: Request, response: Response) -> dict:
-    key = f"setup:{request.client.host if request.client else ''}"
+    key = f"setup:{_visitor(request)}"
     if throttle.blocked(key):
         raise HTTPException(429, "Слишком много попыток. Подождите 10 минут")
     t = get_settings().setup_token
@@ -108,8 +115,7 @@ def setup(body: Setup, request: Request, response: Response) -> dict:
 
 @router.post("/login")
 def login(body: Credentials, request: Request, response: Response) -> dict:
-    ip = request.client.host if request.client else ""
-    keys = (f"login:{body.login.strip().lower()}", f"ip:{ip}")
+    keys = (f"login:{body.login.strip().lower()}", f"ip:{_visitor(request)}")
     if any(throttle.blocked(k) for k in keys):
         raise HTTPException(429, "Слишком много попыток входа. Подождите 10 минут")
     with session_scope() as db:

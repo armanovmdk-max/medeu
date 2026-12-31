@@ -54,7 +54,7 @@ class Services:
         self.claude = ClaudeClient(transport)
         self.docs = DocumentService(self.claude, self.queue)
         self.orch = Orchestrator(self.claude, self.queue, self.docs.submit)
-        self.conn = ConnectorService(self.queue, self.docs, connector_factory)
+        self.conn = ConnectorService(self.queue, self.docs, connector_factory, self.orch.create)
         self.queue.on_failure = self._failed
 
     def _failed(self, kind: str, ref: int, err: str) -> None:

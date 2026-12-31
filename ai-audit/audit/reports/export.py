@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from xml.sax.saxutils import escape
 
@@ -38,14 +39,14 @@ def to_json(d: dict[str, Any]) -> bytes:
     return json.dumps(d, ensure_ascii=False, indent=2).encode()
 
 
-def to_pdf(d: dict[str, Any]) -> bytes:
+def _kit(size: tuple[float, float]) -> SimpleNamespace:
+    """Fonts, styles and a table in the look of the program."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+    from reportlab.platypus import LongTable, Paragraph, TableStyle
 
     pdfmetrics.registerFont(TTFont("DV", str(FONTS / "DejaVuSans.ttf")))
     pdfmetrics.registerFont(TTFont("DVB", str(FONTS / "DejaVuSans-Bold.ttf")))
@@ -54,7 +55,7 @@ def to_pdf(d: dict[str, Any]) -> bytes:
     h1, h2 = ParagraphStyle("h1", base, fontName="DVB", fontSize=20, leading=26), ParagraphStyle("h2", base, fontName="DVB", fontSize=13, leading=17, spaceBefore=10, spaceAfter=5, textColor=accent, keepWithNext=1)
     h3, cell = ParagraphStyle("h3", base, fontName="DVB", fontSize=9.5, leading=13, spaceBefore=8, spaceAfter=3, keepWithNext=1), ParagraphStyle("c", base, fontSize=7.2, leading=9.2, splitLongWords=1)
     head, note = ParagraphStyle("ch", cell, fontName="DVB"), ParagraphStyle("n", base, fontSize=8, leading=11, textColor=colors.HexColor("#5a6b7d"))
-    width = landscape(A4)[0] - 30 * mm
+    width = size[0] - 30 * mm
     P = lambda t, st=base: Paragraph(escape(str(t)).replace("\n", "<br/>"), st)  # noqa: E731
 
     def grid_table(cols: list[str], rows: list[list[Any]]) -> LongTable:
@@ -64,6 +65,15 @@ def to_pdf(d: dict[str, Any]) -> bytes:
                                ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5), ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3)]))
         return t
 
+    return SimpleNamespace(P=P, base=base, h1=h1, h2=h2, h3=h3, note=note, table=grid_table, mm=mm, colors=colors)
+
+
+def to_pdf(d: dict[str, Any]) -> bytes:
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
+
+    k = _kit(landscape(A4))
+    P, base, h1, h2, h3, note, grid_table, mm, colors = k.P, k.base, k.h1, k.h2, k.h3, k.note, k.table, k.mm, k.colors
     h = d["head"]
     story: list[Any] = [P(h["title"], h1), P(f"{h['business']}. Период: {_date(h['period_from'])} — {_date(h['period_to'])}. Предварительный отчёт, составлен {_date(h['created_at'])}."), Spacer(1, 6),
                         P("Главное", h2), P(d["summary"])]
@@ -107,6 +117,34 @@ def to_pdf(d: dict[str, Any]) -> bytes:
 
     out = io.BytesIO()
     SimpleDocTemplate(out, pagesize=landscape(A4), leftMargin=15 * mm, rightMargin=15 * mm, topMargin=13 * mm, bottomMargin=15 * mm, title=h["title"], author="AI Audit Command Center").build(story, onFirstPage=page, onLaterPages=page)
+    return out.getvalue()
+
+
+def guide_pdf(d: dict[str, Any]) -> bytes:
+    """A sheet for the client: what to prepare and how the access is limited."""
+    from reportlab.lib.pagesizes import A4
+    from reportlab.platypus import SimpleDocTemplate, Spacer
+
+    k = _kit(A4)
+    story: list[Any] = [k.P(d["title"], k.h1), k.P(d["for"], k.note), Spacer(1, 6), k.P(d["intro"])]
+    for s in d["sections"]:
+        story.append(k.P(s["title"], k.h2))
+        if s.get("text"):
+            story += [k.P(s["text"]), Spacer(1, 4)]
+        story += [x for n, t in enumerate(s.get("steps") or [], 1) for x in (k.P(f"{n}. {t}"), Spacer(1, 3))]
+        if s.get("table"):
+            story.append(k.table(s["table"]["columns"], s["table"]["rows"]))
+    if d["note"]:
+        story += [Spacer(1, 10), k.P(d["note"], k.note)]
+
+    def page(c: Any, doc: Any) -> None:
+        c.setFont("DV", 7.5)
+        c.setFillColor(k.colors.HexColor("#5a6b7d"))
+        c.drawString(15 * k.mm, 8 * k.mm, "AI Audit Command Center")
+        c.drawRightString(A4[0] - 15 * k.mm, 8 * k.mm, f"стр. {doc.page}")
+
+    out = io.BytesIO()
+    SimpleDocTemplate(out, pagesize=A4, leftMargin=15 * k.mm, rightMargin=15 * k.mm, topMargin=13 * k.mm, bottomMargin=15 * k.mm, title=d["title"], author="AI Audit Command Center").build(story, onFirstPage=page, onLaterPages=page)
     return out.getvalue()
 
 

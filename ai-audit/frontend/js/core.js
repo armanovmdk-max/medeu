@@ -127,7 +127,7 @@ export function numbers() {
     all.set(key, x);
     if (typeof value !== 'number' || !motion.on || document.hidden || now - x.t0 > 1400) return el;
     if (x.news) { el.classList.add('news'); el.style.setProperty('--late', `${Math.round(x.t0 - now)}ms`); }
-    const whole = Math.abs(value) >= 100;
+    const whole = Math.abs(value) >= 100 || Number.isInteger(value);
     const step = (t) => {
       if (!motion.on || t - x.t0 >= 900) { el.textContent = format(value); return; }
       const v = at(x, t);
