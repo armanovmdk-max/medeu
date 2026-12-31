@@ -6,6 +6,7 @@ const WHAT = 'Claude объяснит отклонения, проверит в�
 
 export async function connectClaude() {
   if (!isAdmin()) { dialog('Подключить Claude', h('p', null, 'Claude подключает администратор: он вводит ключ и записывает согласие клиента.')); return; }
+  if (state.lan && !(await api('/claude')).key.set) { dialog('Подключить Claude', h('p', null, 'Ключ Claude вводится на самом компьютере: по Wi-Fi он пошёл бы без шифрования. После этого Claude будет работать и на телефоне.')); return; }
   const id = state.biz.id, [c, docs] = await Promise.all([api('/claude'), api(`/businesses/${id}/documents`)]), agreed = state.businesses.find((b) => b.id === id).consent;
   // DEMO is invented, so nobody has to permit it; the person's own files in it are another matter
   const invented = state.biz.demo && docs.every((d) => d.name.startsWith('DEMO')), needKey = !WEB && !c.key.set, needConsent = !agreed.data;

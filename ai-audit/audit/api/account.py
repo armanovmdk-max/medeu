@@ -5,14 +5,15 @@ from __future__ import annotations
 import hmac
 import ipaddress
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, select
 
 from audit import __version__
-from audit.api.deps import Admin, Route, Viewer, act
-from audit.core import backup, security
+from audit.api.deps import Admin, Route, Viewer, act, here
+from audit.core import backup, phone, security
 from audit.core.config import get_settings
+from audit.core.events import emit
 from audit.db.models import ActionLog, LoginSession, Membership, User
 from audit.db.session import session_scope
 
@@ -28,6 +29,10 @@ class Credentials(BaseModel):
 class Setup(Credentials):
     name: str = Field("", max_length=200)
     token: str = Field("", max_length=200)
+
+
+class Pair(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
 
 
 class NewPassword(BaseModel):
@@ -61,7 +66,7 @@ def _local(request: Request) -> bool:
 
 def _visitor(request: Request) -> str:
     """Address for counting failed attempts. Behind a proxy all visitors would share one, and a stranger could lock everybody out."""
-    if get_settings().behind_proxy and (via := request.headers.get("x-forwarded-for")):
+    if get_settings().behind_proxy and not request.scope.get("lan") and (via := request.headers.get("x-forwarded-for")):
         return via.split(",")[-1].strip()[:60]  # the last one is written by the proxy itself
     return request.client.host if request.client else ""
 
@@ -70,9 +75,9 @@ def _user(u: User) -> dict:
     return {"id": u.id, "login": u.login, "name": u.name, "role": u.role, "active": u.active}
 
 
-def _cookie(response: Response, token: str) -> None:
+def _cookie(response: Response, token: str, hours: int = 0) -> None:
     s = get_settings()
-    response.set_cookie(security.COOKIE, token, max_age=s.session_hours * 3600, httponly=True, samesite="strict", secure=s.cookie_secure, path="/")
+    response.set_cookie(security.COOKIE, token, max_age=(hours or s.session_hours) * 3600, httponly=True, samesite="strict", secure=s.cookie_secure, path="/")
 
 
 def _hash(password: str) -> str:
@@ -87,10 +92,10 @@ def session_info(request: Request) -> dict:
     with session_scope() as db:
         empty = db.scalar(select(func.count()).select_from(User)) == 0
         u = security.user_by_token(db, request.cookies.get(security.COOKIE))
-        return {"version": __version__, "setup": empty, "setup_token": empty and not _local(request), "user": _user(u) if u else None}
+        return {"version": __version__, "setup": empty, "setup_token": empty and not _local(request), "user": _user(u) if u else None, "lan": bool(request.scope.get("lan"))}
 
 
-@router.post("/setup")
+@router.post("/setup", dependencies=[Depends(here)])
 def setup(body: Setup, request: Request, response: Response) -> dict:
     key = f"setup:{_visitor(request)}"
     if throttle.blocked(key):
@@ -113,7 +118,7 @@ def setup(body: Setup, request: Request, response: Response) -> dict:
     return out
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(here)])
 def login(body: Credentials, request: Request, response: Response) -> dict:
     keys = (f"login:{body.login.strip().lower()}", f"ip:{_visitor(request)}")
     if any(throttle.blocked(k) for k in keys):
@@ -132,6 +137,26 @@ def login(body: Credentials, request: Request, response: Response) -> dict:
     return out
 
 
+@router.post("/pair")
+def pair(body: Pair, request: Request, response: Response) -> dict:
+    """A telephone signs in with the code shown on the computer and stays signed in for a month."""
+    key = f"pair:{_visitor(request)}"
+    if throttle.blocked(key):
+        raise HTTPException(429, "Слишком много попыток входа. Подождите 10 минут")
+    uid = request.app.state.codes.use(body.code)
+    with session_scope() as db:
+        u = db.get(User, uid) if uid else None
+        if u and u.active:
+            _cookie(response, security.create_session(db, u, phone.DAYS * 24), phone.DAYS * 24)
+            out = _user(u)
+    if not u or not u.active:
+        throttle.fail(key)
+        raise HTTPException(401, "Код не подходит или устарел. Получите новый на компьютере: «На телефоне»")
+    act(out["login"], "phone.login")
+    emit("phone.login", "Телефон подключён", level="success", store=False)
+    return out
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response) -> dict:
     with session_scope() as db:
@@ -140,7 +165,7 @@ def logout(request: Request, response: Response) -> dict:
     return {"ok": True}
 
 
-@router.post("/password")
+@router.post("/password", dependencies=[Depends(here)])
 def password(body: NewPassword, u: Viewer, response: Response) -> dict:
     pw = _hash(body.new)
     with session_scope() as db:
@@ -165,7 +190,7 @@ def users(_: Admin) -> list[dict]:
         return [{**_user(u), "businesses": m.get(u.id, [])} for u in db.scalars(select(User).order_by(User.id))]
 
 
-@router.post("/users")
+@router.post("/users", dependencies=[Depends(here)])
 def add_user(body: NewUser, u: Admin) -> dict:
     pw, name = _hash(body.password), body.login.strip().lower()
     with session_scope() as db:
@@ -180,7 +205,7 @@ def add_user(body: NewUser, u: Admin) -> dict:
     return out
 
 
-@router.patch("/users/{user_id}")
+@router.patch("/users/{user_id}", dependencies=[Depends(here)])
 def edit_user(user_id: int, body: UserPatch, u: Admin) -> dict:
     pw = _hash(body.password) if body.password else None
     with session_scope() as db:

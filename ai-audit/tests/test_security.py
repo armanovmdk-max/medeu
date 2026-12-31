@@ -10,8 +10,8 @@ from audit.db.session import session_scope
 from tests.conftest import xlsx
 from tests.test_api import PW, SALES, admin, business, server, upload, wait  # noqa: F401
 
-OPEN = {("GET", "/api/health"), ("GET", "/api/session"), ("POST", "/api/setup"), ("POST", "/api/login"), ("POST", "/api/logout"), ("GET", "/api/{rest}")}
-OWN = {("POST", "/api/password")}  # a viewer may change their own password
+OPEN = {("GET", "/api/health"), ("GET", "/api/session"), ("POST", "/api/setup"), ("POST", "/api/login"), ("POST", "/api/pair"), ("POST", "/api/logout"), ("GET", "/api/{rest}")}
+OWN = {("POST", "/api/password"), ("POST", "/api/phone/code")}  # a viewer may change their own password and connect their own telephone
 BODY = {
     ("PUT", "/api/businesses/{business_id}/consent"): {"data": True, "images": True, "person": "x"},
     ("POST", "/api/businesses/{business_id}/journals"): {"title": "x"},
@@ -19,6 +19,7 @@ BODY = {
     ("PUT", "/api/documents/{document_id}/mapping"): {"name": "Лист1", "header_row": 0, "dataset": "sales", "columns": {"0": "date", "3": "amount"}},
     ("POST", "/api/findings/{finding_id}/decision"): {"decision": "confirmed", "comment": "x"},
     ("POST", "/api/businesses/{business_id}/connections"): {"system": "1c", "name": "x", "base_url": "https://x.example", "read_only_user": True},
+    ("PUT", "/api/phone"): {"on": True},
     ("PUT", "/api/connections/{connection_id}/control"): {"month": "2026-10", "kind": "sale", "value": 1},
     ("POST", "/api/businesses/{business_id}/erase"): {"name": "Чужое"},
     ("POST", "/api/connections/{connection_id}/sync"): {"period_from": "2026-10-01", "period_to": "2026-10-02"},

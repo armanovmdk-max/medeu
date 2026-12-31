@@ -174,13 +174,13 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   // phone
   const phone = await browser.newContext({ ...devices['iPhone 13'], storageState: await ctx.storageState(), locale: 'ru-RU' });
   const m = await phone.newPage(); m.on('pageerror', (e) => errors.push(`phone: ${e.message}`));
-  for (const v of ['command', 'documents', 'document/1', 'document/17', 'paper/1', 'dashboard', 'investigations', 'profit', 'reports', 'sources', 'settings/claude', 'settings/business', 'settings/users']) {
+  for (const v of ['command', 'documents', 'document/1', 'document/17', 'paper/1', 'dashboard', 'investigations', 'profit', 'reports', 'sources', 'settings/claude', 'settings/business', 'settings/users', 'settings/phone']) {
     await m.goto(`${base}/#/1/${v}`); await m.waitForSelector('#main .view > :not(.boot)'); await m.waitForTimeout(250);
     const wide = await m.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     if (wide > 0) throw new Error(`телефон: ${v} шире экрана на ${wide}px`);
     if (shots) await m.screenshot({ path: path.join(shots, `phone-${v.replace('/', '-')}.png`) });
   }
-  step('телефон: 13 экранов без горизонтальной прокрутки');
+  step('телефон: 14 экранов без горизонтальной прокрутки');
   await m.goto('about:blank'); await m.goto(`${base}/#/1/command`); await m.waitForSelector('.fly.find', { timeout: 30000 });
   must(await m.evaluate(() => { const s = document.querySelector('.stage').getBoundingClientRect(), a = [...document.querySelectorAll('.agent, .core, .tray')].map((x) => x.getBoundingClientRect()); return s.top < innerHeight / 2 && a.every((x) => x.left >= s.left && x.right <= s.right) && a.every((x, i) => a.every((y, j) => i === j || x.right <= y.left + 4 || y.right <= x.left + 4 || x.bottom <= y.top + 4 || y.bottom <= x.top + 4)); }), 'телефон: агенты не накрывают друг друга, документы летают');
   if (shots) await m.screenshot({ path: path.join(shots, 'phone-live.png') });
@@ -188,6 +188,20 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await q.goto('about:blank'); await quiet.addInitScript(() => localStorage.removeItem('motion')); await q.goto(`${base}/#/1/command`); await q.waitForSelector('.agent.warn'); await q.waitForTimeout(1200);
   must(await q.evaluate(() => document.querySelectorAll('.papers > *, .agent.run').length === 0 && document.getAnimations().length === 0), 'если в устройстве движение выключено, экран спокоен');
   await q.goto(`${base}/#/1/dashboard`); await q.waitForSelector('.tile'); must(await q.evaluate(() => document.getAnimations().length === 0 && !document.querySelector('.news, .fresh')), 'без движения числа сразу стоят на месте'); await exact(q);
+
+  // a telephone in the same Wi-Fi: the switch and the code on the computer, everything else on the telephone
+  await p.locator('.onphone').click(); await btn('Включить доступ с телефона').click(); await btn('Показать код').click(); await p.waitForSelector('.qr'); await p.waitForTimeout(400); await shot('phone-code');
+  const at = await p.locator('.pair .facts b').textContent(), code = await p.locator('.pair .code').textContent(); let closed = false; must(/^http:\/\/[\d.]+:\d+$/.test(at) && /^\w{4}-\w{4}$/.test(code), 'компьютер показывает адрес и код для телефона');
+  const air = await browser.newContext({ ...devices['iPhone 13'], locale: 'ru-RU' }), t = await air.newPage(); t.setDefaultTimeout(20000); t.on('pageerror', (e) => errors.push(`wifi: ${e.message}`)); t.on('console', (e) => { if (e.type() === 'error' && !closed && !/status of 4\d\d/.test(e.text())) errors.push(`wifi: ${e.text()}`); });
+  await t.goto(at); await t.getByLabel('Код с экрана компьютера').fill('AAAA-2222'); if (shots) await t.screenshot({ path: path.join(shots, 'wifi-code.png') }); await btn('Войти', t).click(); await t.getByText('Код не подходит').waitFor(); must(await t.locator('input[type=password]').count() === 0, 'по Wi-Fi пароль не спрашивают, чужой код не подходит');
+  await t.getByLabel('Код с экрана компьютера').fill(code.toLowerCase()); await btn('Войти', t).click(); await t.waitForSelector('.tabs'); await toast('Телефон подключён'); step('телефон входит по коду, компьютер это видит');
+  await t.context().clearCookies(); await t.goto('about:blank'); await t.goto(`${at}/#pair=${code.replace('-', '')}`); await t.waitForSelector('.tabs'); must(!(await t.evaluate(() => location.hash)).includes('pair'), 'картинка с кодом открывает программу сразу, код не остаётся в адресе');
+  const own = await p.locator('.side option', { hasText: 'Проверка интерфейса' }).getAttribute('value');
+  await t.evaluate((id) => { location.hash = `#/${id}/documents`; }, own); await t.locator('.view.documents input[capture]').setInputFiles({ name: 'чек с телефона.png', mimeType: 'image/png', buffer: Buffer.concat([fs.readFileSync(path.join(dir, 'страница 1.png')), Buffer.from('phone')]) }); await t.getByText('чек с телефона.png').first().waitFor(); step('фото с камеры телефона попало в документы');
+  await t.evaluate((id) => { location.hash = `#/${id}/settings/claude`; }, own); await t.getByText('Ключ вводится и меняется на самом компьютере').waitFor(); must(await t.locator('input[type=password]').count() === 0 && await t.locator('.tab', { hasText: 'Мой пароль' }).count() === 0, 'ключ и пароли с телефона не вводятся');
+  await t.evaluate((id) => { location.hash = `#/${id}/sources`; }, own); await btn('Подключить систему', t).click(); await t.getByText('Адреса и пароли 1С и iiko вводятся на самом компьютере').waitFor(); step('подключения 1С и iiko настраиваются только на компьютере');
+  closed = true; await btn('Выключить доступ').click(); await p.getByText('Доступ выключен').waitFor(); must(await t.evaluate(() => fetch('/api/health').then(() => false, () => true)), 'доступ выключен: телефон программу больше не видит');
+
   await browser.close();
   if (errors.length) throw new Error(`ошибки в браузере:\n${errors.join('\n')}`);
   console.log('готово');

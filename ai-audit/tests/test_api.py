@@ -65,7 +65,7 @@ SALES = [("Дата", "Товар", "Количество", "Сумма"), ("01.
 
 def test_setup_login_and_csrf(server):
     c = server()
-    assert c.get("/api/session").json() | {"version": ""} == {"version": "", "setup": True, "setup_token": False, "user": None}
+    assert c.get("/api/session").json() | {"version": ""} == {"version": "", "setup": True, "setup_token": False, "user": None, "lan": False}
     assert c.get("/api/businesses").status_code == 401
     assert c.post("/api/setup", json={"login": "a", "password": "short"}).status_code == 422
     admin(c)

@@ -48,6 +48,7 @@ export default async function sources({ signal, biz }) {
 
   // ---------- settings of a connection ----------
   function edit(c) {
+    if (state.lan) { dialog('Подключение', h('p', null, 'Адреса и пароли 1С и iiko вводятся на самом компьютере: по Wi-Fi они пошли бы без шифрования. Загружать данные можно и с телефона.')); return; }
     const sys = select(Object.entries(SYS), c?.system || 'iiko', { disabled: Boolean(c) }), name = h('input', { value: c?.name || '', maxLength: 200 }), url = h('input', { value: c?.base_url || '', spellcheck: false }), login = h('input', { value: c?.login || '', autocomplete: 'off' }), pass = h('input', { type: 'password', autocomplete: 'new-password', placeholder: c ? 'Сохранён. Введите, чтобы заменить' : '' }), conf = h('textarea', { rows: 5, value: Object.keys(c?.config || {}).length ? JSON.stringify(c.config, null, 2) : '', spellcheck: false }), ro = check('У этого пользователя права только на чтение'), help = h('div', { class: 'note' }), where = h('div'), who = h('div', { class: 'sub plain' });
     const show = () => {
       const box = sys.value === 'folder'; url.type = box ? 'text' : 'url'; url.placeholder = box ? 'C:\\Обмен' : 'https://…'; name.placeholder = { iiko: 'Например: iikoChain, все рестораны', '1c': 'Например: Бухгалтерия', folder: 'Например: Выгрузки от бухгалтера' }[sys.value];

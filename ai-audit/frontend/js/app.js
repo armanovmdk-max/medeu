@@ -4,6 +4,7 @@ import { film } from './film.js';
 import { head, mark, look } from './pulse.js';
 import { hideTip } from './charts.js';
 import { connectClaude } from './connect.js';
+import { pairing, codeForm } from './phone.js';
 
 const VIEWS = [
   ['command', 'Командный центр', 'command'], ['documents', 'Документы', 'docs'], ['paper', 'Бумажный аудит', 'paper'], ['dashboard', 'Показатели', 'chart'], ['investigations', 'Расследование', 'search'],
@@ -40,6 +41,7 @@ function auth(info) {
   fill(root, h('main', { id: 'main', class: 'center gate' }, film(motion.on), form));
   login.focus();
 }
+function phoneAuth(why) { fill(root, h('main', { id: 'main', class: 'center gate' }, film(motion.on), codeForm(start, why))); }
 
 export function newBusiness() {
   const name = h('input', { required: true, maxLength: 200 }), kind = select(Object.entries(state.dict.business_kinds), 'cafe'), cur = select([['₸', 'Тенге, ₸'], ['₽', 'Рубль, ₽'], ['сом', 'Сом'], ['сум', 'Сум'], ['$', 'Доллар, $'], ['€', 'Евро, €']], '₸');
@@ -66,7 +68,7 @@ function shell(view, body) {
   const more = () => { const d = dialog('Разделы', h('nav', { class: 'sheet', onclick: () => d.close() }, VIEWS.filter((v) => !MOBILE.includes(v[0])).map(item), !WEB && h('button', { type: 'button', class: 'nav', onclick: logout }, icon('back'), h('span', null, 'Выйти'))), { drawer: true }); look(view); };
   fill(root,
     h('aside', { class: 'side' }, h('a', { class: 'brand', href: link('command') }, h('i', { class: 'orb' }), h('div', null, h('b', null, 'AI Audit'), h('span', null, 'Command Center'))), h('div', { class: 'pick' }, pick), h('nav', { 'aria-label': 'Разделы' }, bead, VIEWS.map(item)),
-      !WEB && h('div', { class: 'who' }, h('span', null, icon('user'), state.user.name || state.user.login), button('Выйти', logout, { kind: 'ghost small' })), h('p', { class: 'ro' }, icon('lock'), WEB ? 'Файлы и расчёты хранятся в этом браузере' : 'Данные 1С и iiko система только читает')),
+      !WEB && h('a', { class: 'nav onphone', href: link('settings', 'phone') }, icon('phone'), h('span', null, 'На телефоне')), !WEB && h('div', { class: 'who' }, h('span', null, icon('user'), state.user.name || state.user.login), button('Выйти', logout, { kind: 'ghost small' })), h('p', { class: 'ro' }, icon('lock'), WEB ? 'Файлы и расчёты хранятся в этом браузере' : 'Данные 1С и iiko система только читает')),
     h('div', { class: 'page' }, h('header', { class: 'top' }, head(title), h('div', { class: 'mpick' }), h('div', { class: 'row' }, h('span', { id: 'claude' }), h('span', { id: 'live' }))),
       WEB && (!WEB.keeps || WEB.trouble) && h('p', { class: 'demo' }, h('b', null, 'Данные не сохраняются'), 'Браузер не даёт места. Перед закрытием страницы сохраните копию в «Настройках»'),
       state.biz?.demo && h('p', { class: 'demo' }, h('b', null, 'DEMO'), 'Предприятие и все цифры вымышлены'), h('main', { id: 'main', tabIndex: -1 }, body)),
@@ -123,9 +125,9 @@ async function route() {
 }
 
 async function start() {
-  const info = await api('/session');
-  state.user = info.user;
-  if (!info.user) { auth(info); return; }
+  const why = await pairing(), info = await api('/session');
+  state.user = info.user; state.lan = info.lan;
+  if (!info.user) { if (info.lan && !info.setup) phoneAuth(why); else auth(info); return; }
   state.dict = await api('/dict');
   const id = Number(location.hash.split('/')[1]);
   state.biz = id ? { id } : null;
@@ -135,6 +137,6 @@ async function start() {
 }
 addEventListener('hashchange', route);
 const names = throttle(async () => { await reloadBusinesses(); }, 3000);
-onEvent((e) => { if (e.type === 'claude.status') refreshClaude().catch(() => {}); if (e.type === 'audit.finished') names(); if (e.level === 'error' && e.business_id === state.biz?.id) toast(e.message, 'bad'); });
+onEvent((e) => { if (e.type === 'claude.status') refreshClaude().catch(() => {}); if (e.type === 'audit.finished') names(); if (e.type === 'phone.login' && !state.lan) toast(e.message, 'good'); if (e.level === 'error' && e.business_id === state.biz?.id) toast(e.message, 'bad'); });
 start().catch((e) => fill(root, h('main', { class: 'center' }, empty('Сервер не отвечает', e.message, button('Повторить', () => location.reload(), { kind: 'primary' })))));
 export { isAdmin };
