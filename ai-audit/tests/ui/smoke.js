@@ -27,11 +27,16 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await p.locator('.auth .primary').click(); await p.waitForSelector('.empty');
   step('создан администратор');
 
+  await p.waitForFunction(() => { const v = document.querySelector('.film'); return v && !v.paused && v.currentTime > 0.05; }); step('заставка идёт на первом экране');
+
   // DEMO and the audit
+  await p.evaluate(() => { window.marks = new Set(); new MutationObserver(() => document.querySelectorAll('.side .mark.run').forEach((x) => window.marks.add(`${x.dataset.mark} ${x.textContent}`))).observe(document.body, { childList: true, subtree: true, characterData: true }); });
   await btn('Открыть DEMO').click(); await p.waitForSelector('.stage');
   must(await p.locator('.agent').count() === 13, 'вокруг ядра 13 агентов');
+  must(await p.evaluate(async () => { const size = async (u) => { const i = new Image(); i.src = u; await i.decode(); return `${i.naturalWidth}x${i.naturalHeight}`; }, look = (x, part) => getComputedStyle(x, part).backgroundImage.slice(5, -2); return (await Promise.all([...document.querySelectorAll('.agent .bot')].map((x) => size(look(x, '::before'))))).every((x) => x === '1728x576') && await size(look(document.querySelector('.ball'))) === '2880x2160' && new Set([...document.querySelectorAll('.agent .bot')].map((x) => look(x, '::before'))).size === 13; }), 'у каждого агента свой робот, картинки на месте');
   await p.waitForSelector('.fly.doc'); step('принятые документы летят к агентам');
   await p.waitForFunction(() => document.querySelectorAll('.pipe').length > 0 && !document.querySelector('.pipe .now'));
+  must(await p.evaluate(() => [...window.marks].some((x) => /^documents \d+$/.test(x))), `в меню видно документы в работе: ${await p.evaluate(() => [...window.marks].join(', '))}`);
   must((await p.locator('.demo').innerText()).includes('DEMO'), 'предприятие помечено DEMO');
   let paused = false;
   for (let i = 0; i < 6 && !paused; i += 1) { // the audit of DEMO takes about a second, so the pause is caught on the run
@@ -46,6 +51,9 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   must(await p.locator('.phases .done').count() === 5, 'аудит продолжен и завершён, все 5 этапов');
   must(await p.locator('.events .feed li').count() > 20, 'лента событий заполнена');
   await shot('command');
+
+  const found = await p.evaluate(async () => { const get = async (u) => (await fetch(`/api${u}`)).json(); return (await get(`/audits/${(await get('/businesses/1/audits'))[0].id}`)).findings; });
+  await p.waitForFunction((n) => document.querySelector('.side [data-mark=investigations]').textContent === String(n) && document.querySelector('.side [data-mark=reports]').textContent === 'готов' && document.querySelector('.side [data-mark=command]').textContent === '', found); step(`отметки в меню как в базе: карточек ${found}, отчёт готов`);
 
   // the live scene shows the journal, never something else
   const scene = () => p.evaluate(() => ({ look: Object.fromEntries([...document.querySelectorAll('.agent')].map((x) => [x.style.getPropertyValue('--a'), x.classList[1]])), flying: document.querySelectorAll('.papers > *').length, lamp: document.querySelector('.lampbox').textContent }));
@@ -73,11 +81,28 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await shot('finding');
   await btn('Снять', dlg()).click(); await toast('Напишите причину'); step('снять карточку без причины нельзя');
   await dlg().locator('textarea').fill('Проверено по документам'); await btn('Подтвердить', dlg()).click(); await dlg().getByText('Подтверждено человеком').waitFor(); step('решение человека сохранено');
-  await dlg().locator('td a').first().click(); await p.waitForSelector('.view.document dialog, dialog .facts'); step('карточка ведёт к строке первичного документа');
+  await dlg().locator('td a').first().click(); await p.locator('dialog[aria-label^="Запись №"] .facts').waitFor(); step('карточка ведёт к строке первичного документа');
   await p.keyboard.press('Escape');
 
+  // a window still on its way belongs to the section where it was asked for
+  const late = async (url, open, away) => {
+    let free; const held = new Promise((r) => { free = r; }), asked = p.waitForRequest(url), came = p.waitForResponse(url);
+    await p.route(url, async (r) => { await held; await r.continue(); });
+    await open(); await asked; await go(away); free(); await came; await p.unroute(url); await p.waitForTimeout(400);
+    return p.locator('dialog').count();
+  };
+  const row = await p.evaluate(() => location.hash.split('/').slice(0, 4).join('/'));
+  await p.evaluate((x) => { location.hash = x; }, row); await p.locator('.view.document tbody tr.link').first().waitFor();
+  must(await late(/\/api\/records\/\d+$/, () => p.locator('.view.document tbody tr.link').first().click(), 'investigations') === 0, 'окно записи не появляется поверх другого раздела');
+  await go('command'); await p.waitForFunction(() => [...document.querySelectorAll('.view.command .btn')].some((x) => x.textContent === 'Начать аудит' && !x.disabled));
+  must(await late(/\/filters$/, () => btn('Начать аудит').click(), 'documents') === 0, 'окно аудита не появляется поверх другого раздела');
+  await p.evaluate((x) => { location.hash = x; }, row); await p.locator('.view.document tbody tr.link').first().dblclick(); await p.locator('dialog[aria-label^="Запись №"]').first().waitFor(); await p.waitForTimeout(400);
+  must(await p.locator('dialog').count() === 1, 'двойное нажатие открывает одно окно'); await p.keyboard.press('Escape');
+
   // metrics
-  await go('dashboard'); await p.waitForSelector('.tile'); await shot('dashboard');
+  const sums = await p.evaluate(async () => { const get = async (u) => (await fetch(`/api${u}`)).json(), f = await get('/businesses/1/filters'), { metrics: m } = await get(`/businesses/1/metrics?from=${f.from}&to=${f.to}&step=week`); return Object.values(m).filter((x) => x.value !== null && !x.unit.match(/pct|int/)).map((x) => [x.label, String(Math.round(x.value))]); });
+  const exact = (q) => q.waitForFunction((list) => { const t = [...document.querySelectorAll('.tile, .heroes')].map((x) => [x.querySelector('span').textContent, x.querySelector('b').textContent.split(',')[0].replace(/[^\d−-]/g, '').replace('−', '-')]); return t.length > 10 && list.filter(([n]) => t.some((x) => x[0] === n)).length > 10 && list.every(([n, v]) => t.every((x) => x[0] !== n || x[1] === v)); }, sums);
+  await go('dashboard'); await p.waitForSelector('.tile'); await exact(p); step('числа останавливаются точно на значениях из расчёта'); await shot('dashboard');
   must(await p.locator('.tile', { hasText: 'Дебиторская' }).innerText().then((t) => t.includes('нет данных')), 'неизвестные показатели не заменяются нулём');
   await p.locator('.tile', { hasText: 'Общая выручка' }).click(); await dlg().locator('td a').first().waitFor(); step('показатель раскрывается до формулы и записей'); await p.keyboard.press('Escape');
   await p.locator('.chart').first().getByRole('button', { name: 'Таблица' }).click(); must(await p.locator('.chart table tr').count() > 5, 'у графика есть таблица');
@@ -147,6 +172,7 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   const quiet = await browser.newContext({ storageState: await ctx.storageState(), locale: 'ru-RU', reducedMotion: 'reduce' }), q = await quiet.newPage();
   await q.goto('about:blank'); await quiet.addInitScript(() => localStorage.removeItem('motion')); await q.goto(`${base}/#/1/command`); await q.waitForSelector('.agent.warn'); await q.waitForTimeout(1200);
   must(await q.evaluate(() => document.querySelectorAll('.papers > *, .agent.run').length === 0 && document.getAnimations().length === 0), 'если в устройстве движение выключено, экран спокоен');
+  await q.goto(`${base}/#/1/dashboard`); await q.waitForSelector('.tile'); must(await q.evaluate(() => document.getAnimations().length === 0 && !document.querySelector('.news, .fresh')), 'без движения числа сразу стоят на месте'); await exact(q);
   await browser.close();
   if (errors.length) throw new Error(`ошибки в браузере:\n${errors.join('\n')}`);
   console.log('готово');

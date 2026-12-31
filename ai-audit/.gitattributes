@@ -3,3 +3,6 @@
 *.py text eol=lf
 *.command text eol=lf
 *.ico binary
+*.webp binary
+*.webm binary
+*.mp4 binary

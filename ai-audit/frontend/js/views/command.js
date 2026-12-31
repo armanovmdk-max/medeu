@@ -1,5 +1,5 @@
 // Live command center. Everything on the screen comes from the database and the event stream.
-import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, isAdmin, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB } from '../core.js';
+import { h, fill, api, post, state, icon, button, badge, status, dialog, onEvent, throttle, agent, clock, dur, money, num, plural, link, go, canEdit, isAdmin, panel, facts, label, toast, ask, check, field, download, empty, period, when, motion, WEB, numbers, forWindow } from '../core.js';
 import { uploadDialog } from './documents.js';
 import { showFinding, MANY } from './investigations.js';
 import { scene } from '../scene.js';
@@ -15,7 +15,7 @@ export default async function command({ signal, biz }) {
 
   const controls = h('div', { class: 'row controls' }), phases = h('ol', { class: 'phases' }), clockEl = h('div', { class: 'elapsed' }), sums = h('div', { class: 'sums' }), left = h('p', { class: 'mute left' });
   const live = scene({ signal, onAgent: openAgent, onReplay: replay, onCore: () => (state.claude?.problem ? connectClaude().catch((x) => toast(x.message, 'bad')) : (location.hash = link('settings', 'claude'))), docsLink: link('documents'), reportLink: (id) => link('reports', id) });
-  const feed = h('ol', { class: 'feed', 'aria-label': 'Лента событий' }), line = h('div', { class: 'pipes' });
+  const count = numbers(), feed = h('ol', { class: 'feed', 'aria-label': 'Лента событий' }), line = h('div', { class: 'pipes' });
 
   const elapsed = () => (audit ? audit.progress.active_ms + (audit.status === 'running' ? Date.now() - at : 0) : 0);
 
@@ -44,7 +44,7 @@ export default async function command({ signal, biz }) {
     fill(phases, (p?.phases || Object.entries(state.dict.phases).map(([n, x]) => ({ n, name: x.name, target_from: x.from, target_to: x.to, status: 'pending' }))).map((x) => h('li', { class: x.status, style: { flexGrow: x.target_to - x.target_from } }, h('i', null, h('b', { style: { width: `${x.tasks ? (x.done / x.tasks) * 100 : 0}%` } })), h('span', null, x.name), h('small', null, `${x.target_from}–${x.target_to} мин${x.tasks ? ` · ${x.done} из ${x.tasks}` : ''}`))));
     left.textContent = p && p.left.length ? `Осталось: ${p.left.slice(0, 4).join('; ')}${p.left.length > 4 ? ` и ещё ${p.left.length - 4}` : ''}` : '';
     if (audit) {
-      const T = audit.totals, box = (k, tone) => h('a', { href: link('investigations', audit.id, k), class: `sum ${tone}` }, h('span', null, MANY[k]), h('b', null, money(T[k].amount)), h('small', null, plural(T[k].count, 'карточка', 'карточки', 'карточек')));
+      const T = audit.totals, box = (k, tone) => h('a', { href: link('investigations', audit.id, k), class: `sum ${tone}` }, h('span', null, MANY[k]), count(`${audit.id}${k}`, T[k].amount), h('small', null, plural(T[k].count, 'карточка', 'карточки', 'карточек')));
       fill(sums, box('confirmed_loss', 'bad'), box('deviation', 'warn'), box('suspicious', 'mute'));
     } else fill(sums);
     tick();
@@ -91,7 +91,9 @@ export default async function command({ signal, biz }) {
   const lookFirst = () => { if (live.playing && innerWidth <= 900 && scrollY < 5) look(); }; // only while the person has not moved the page
 
   async function startDialog() {
-    const f = await api(`/businesses/${biz.id}/filters`), from = h('input', { type: 'date', value: f.from || '' }), to = h('input', { type: 'date', value: f.to || '' });
+    const f = await forWindow(api(`/businesses/${biz.id}/filters`));
+    if (!f) return;
+    const from = h('input', { type: 'date', value: f.from || '' }), to = h('input', { type: 'date', value: f.to || '' });
     const waiting = docs.reduce((n, d) => n + d.to_review, 0), un = check('Учитывать неподтверждённые записи', { disabled: !waiting }), ai = check('Использовать Claude', { checked: !state.claude?.problem, disabled: Boolean(state.claude?.problem) });
     const branch = f.branches.map((b) => check(b, { value: b })), src = f.sources.map((x) => check(label('sources', x), { value: x, checked: true }));
     const d = dialog('Новый аудит', [h('div', { class: 'two' }, field('Начало периода', from), field('Конец периода', to)), h('fieldset', null, h('legend', null, 'Источники'), src), branch.length > 1 && h('fieldset', null, h('legend', null, 'Подразделения'), branch, h('small', null, 'Ничего не отмечено — проверяются все')),

@@ -1,5 +1,5 @@
 // Paper journals: many photos into one journal, checks over all pages together.
-import { h, fill, $, api, post, state, icon, button, status, dialog, onEvent, throttle, select, field, table, facts, panel, period, day, num, plural, label, link, go, canEdit, empty } from '../core.js';
+import { h, fill, $, api, post, state, icon, button, status, dialog, onEvent, throttle, select, field, table, facts, panel, period, day, num, plural, label, link, go, canEdit, empty, changes, waits } from '../core.js';
 import { send, dropzone, report } from './documents.js';
 
 function form(j) {
@@ -15,11 +15,13 @@ export default async function paper({ signal, args, biz }) {
 async function list(signal, biz) {
   const body = h('div', { class: 'cards' }), warn = h('div');
   const add = () => { const f = form(), d = dialog('Новый журнал', f.el, { actions: [button('Создать', async () => { const j = await post(`/businesses/${biz.id}/journals`, f.value()); d.close(); go('paper', j.id); }, { kind: 'primary' })] }); };
+  const seen = changes((j) => JSON.stringify([j.pages, j.statuses]));
   async function load() {
     const [js, st] = await Promise.all([api(`/businesses/${biz.id}/journals`), api(`/claude/status?business_id=${biz.id}`)]);
     if (signal.aborted) return;
+    seen.look(js);
     fill(warn, st.photos_problem && h('p', { class: 'note warn' }, icon('warn'), h('span', null, `Фотографии пока не распознаются. ${st.photos_problem} Снимки можно загрузить сейчас: они сохранятся и будут прочитаны после подключения. Записи можно внести вручную.`)));
-    fill(body, js.length ? js.map((j) => h('a', { class: 'card', href: link('paper', j.id) }, h('h3', null, j.title), h('p', { class: 'mute' }, `${label('journal_kinds', j.kind)} · ${period(j.period_from, j.period_to)}`), h('p', null, plural(j.pages, 'страница', 'страницы', 'страниц')), h('div', { class: 'row' }, Object.entries(j.statuses).map(([k, n]) => h('span', { class: 'st' }, status(k), n))))) : empty('Журналов нет', 'Создайте журнал и добавьте фотографии всех страниц. Система прочитает рукописные записи, проверит суммы, даты и пропуски, затем сверит с 1С и iiko.', canEdit() && button('Создать журнал', add, { kind: 'primary' })));
+    fill(body, js.length ? js.map((j) => h('a', { class: `card ${seen.of(j).class}`, style: seen.of(j).style, href: link('paper', j.id) }, h('h3', null, j.title), h('p', { class: 'mute' }, `${label('journal_kinds', j.kind)} · ${period(j.period_from, j.period_to)}`), h('p', null, plural(j.pages, 'страница', 'страницы', 'страниц')), h('div', { class: 'row' }, Object.entries(j.statuses).map(([k, n]) => h('span', { class: 'st' }, status(k), n))))) : waits('ocr', empty('Журналов нет', 'Создайте журнал и добавьте фотографии всех страниц. Система прочитает рукописные записи, проверит суммы, даты и пропуски, затем сверит с 1С и iiko.', canEdit() && button('Создать журнал', add, { kind: 'primary' }))));
   }
   const slow = throttle(load, 700);
   onEvent((e) => { if (e.business_id === biz.id && e.type.startsWith('document.')) slow(); }, signal);
@@ -29,13 +31,15 @@ async function list(signal, biz) {
 
 async function journal(id, signal, biz) {
   let j = await api(`/journals/${id}`);
+  const seen = changes((d) => d.status);
   const head = h('div'), pages = h('div', { class: 'pages' }), checks = h('div', { class: 'grid2' });
   const rec = (d, r, text) => h('a', { href: link('document', d, 'record', r) }, text);
   function draw() {
+    seen.look(j.documents);
     const n = j.records, c = j.checks, open = (n.recognized || 0) + (n.review || 0);
     fill(head, h('div', { class: 'bar' }, h('div', { class: 'dt' }, button('', () => go('paper'), { ico: 'back', kind: 'ghost', title: 'К журналам' }), h('div', null, h('h2', null, j.title), h('p', { class: 'mute' }, `${label('journal_kinds', j.kind)} · заявлен период ${period(j.period_from, j.period_to)} · найдены записи ${period(j.found_from, j.found_to)}`))),
       h('div', { class: 'row' }, open > 0 && h('span', { class: 'mute' }, `Ждут проверки: ${plural(open, 'запись', 'записи', 'записей')}`), canEdit() && button('Изменить', () => { const f = form(j), d = dialog('Журнал', f.el, { actions: [button('Сохранить', async () => { await api(`/journals/${id}`, { method: 'PATCH', body: f.value() }); d.close(); await load(); }, { kind: 'primary' })] }); }, { ico: 'edit' }))));
-    fill(pages, j.documents.map((d) => h('a', { class: 'pg', href: link('document', d.id) }, h('b', null, d.name), h('small', null, `${period(d.period_from, d.period_to)} · ${num(d.record_count)} зап.`), status(d.status), d.error && h('small', { class: 'err' }, d.error))));
+    fill(pages, j.documents.map((d) => h('a', { class: `pg ${d.status === 'processing' ? 'reads' : ''} ${seen.of(d).class}`, style: seen.of(d).style, href: link('document', d.id) }, h('b', null, d.name), h('small', null, `${period(d.period_from, d.period_to)} · ${num(d.record_count)} зап.`), status(d.status), d.error && h('small', { class: 'err' }, d.error))));
     if (!c) { fill(checks, h('p', { class: 'mute' }, 'Проверки появятся, когда страницы будут прочитаны или записи внесены вручную.')); return; }
     const bad = c.arithmetic.filter((a) => !a.ok), none = (t) => h('p', { class: 'okline' }, icon('ok'), t);
     fill(checks,

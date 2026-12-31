@@ -1,7 +1,7 @@
 // DOM, API, formats, dialogs. Text from documents only ever goes through textContent.
 /** Set by web/page.js when the program runs inside a web page: requests, events, pictures and files go through it. */
 export const WEB = globalThis.AUDIT_WEB || null;
-export const state = { user: null, dict: null, businesses: [], biz: null, claude: null };
+export const state = { user: null, dict: null, businesses: [], biz: null, claude: null, visit: 0 };
 
 const SVG = 'http://www.w3.org/2000/svg';
 function build(el, props, kids) {
@@ -118,6 +118,43 @@ export const motion = {
 };
 const calm = () => document.documentElement.classList.toggle('calm', !motion.on);
 still.addEventListener('change', calm); calm();
+/** Numbers that run from the value seen before to the new one and stop on the exact one. A redraw does not stop them. One memory per screen. */
+export function numbers() {
+  const all = new Map();
+  return (key, value, format = money, props) => {
+    const el = h('b', props, format(value)), now = performance.now(), was = all.get(key), at = (q, t) => q.from + (q.to - q.from) * (1 - (1 - Math.min(1, Math.max(0, t - q.t0) / 900)) ** 3);
+    const x = was && was.to === value ? was : { from: was && typeof was.to === 'number' ? at(was, now) : 0, to: value, t0: now, news: Boolean(was) };
+    all.set(key, x);
+    if (typeof value !== 'number' || !motion.on || document.hidden || now - x.t0 > 1400) return el;
+    if (x.news) { el.classList.add('news'); el.style.setProperty('--late', `${Math.round(x.t0 - now)}ms`); }
+    const whole = Math.abs(value) >= 100;
+    const step = (t) => {
+      if (!motion.on || t - x.t0 >= 900) { el.textContent = format(value); return; }
+      const v = at(x, t);
+      el.textContent = format(whole ? Math.round(v) : v);
+      if (el.isConnected || t - now < 900) requestAnimationFrame(step);
+    };
+    if (now - x.t0 < 900 && x.from !== value) step(now);
+    return el;
+  };
+}
+/** Remembers the rows of a list and says which are new or have changed: a class and how long ago, for css. Nothing on the first look. */
+export function changes(sign, key = (x) => x.id) {
+  let was = null;
+  const born = new Map();
+  return {
+    look(rows) {
+      const t = performance.now();
+      if (was) for (const x of rows) { const k = key(x); if (!was.has(k)) born.set(k, ['fresh', t]); else if (was.get(k) !== sign(x)) born.set(k, ['news', t]); }
+      was = new Map(rows.map((x) => [key(x), sign(x)]));
+    },
+    of(x) { const [cls, t] = born.get(key(x)) || [], ms = performance.now() - t; return cls && ms < 1800 ? { class: cls, style: { '--late': `-${Math.round(ms)}ms` } } : { class: '', style: {} }; },
+  };
+}
+
+// ---------- pictures of the program (3D, see img/README.md) ----------
+/** A robot of an agent. What it does comes from the class of its parent or its own: run, good, warn, bad or nothing. */
+export const bot = (id, state_ = '') => h('i', { class: `bot ${id} ${state_}`, 'aria-hidden': 'true' });
 
 // ---------- widgets ----------
 export function toast(text, tone = 'info') {
@@ -146,6 +183,12 @@ export function dialog(title, body, { wide = false, drawer = false, actions = []
   d.showModal();
   return { el: d, close };
 }
+let wanted = 0;
+/** Loads what a window needs. Gives null when the person has gone to another section or asked for another window meanwhile: a late window must not cover something else. */
+export async function forWindow(load) {
+  const visit = state.visit, mine = ++wanted, data = await load;
+  return visit === state.visit && mine === wanted ? data : null;
+}
 export function ask(title, text, yes = 'Продолжить', kind = 'primary') {
   return new Promise((res) => {
     let ok = false;
@@ -165,13 +208,15 @@ export const select = (options, value, props = {}) => {
 };
 export const entries = (obj, first) => [...(first ? [['', first]] : []), ...Object.entries(obj)];
 export const empty = (title, text, ...actions) => h('div', { class: 'empty' }, h('h3', null, title), h('p', null, text), actions.length ? h('div', { class: 'row' }, actions) : null);
+/** The same with the robot whose work it is. */
+export const waits = (id, el) => { el.prepend(bot(id)); return el; };
 export const panel = (title, ...kids) => h('section', { class: 'panel' }, title && h('header', { class: 'ph' }, typeof title === 'string' ? h('h2', null, title) : title), kids);
-/** columns: [title, cell(row), {num, cls}] */
-export function table(columns, rows, { onrow, label, cards = false } = {}) {
+/** columns: [title, cell(row), {num, cls}]; mark(row) gives { class, style } of a row */
+export function table(columns, rows, { onrow, label, cards = false, mark } = {}) {
   return h('div', { class: 'scroll', tabIndex: 0, role: 'region', 'aria-label': label || 'Таблица' }, h('table', { class: cards ? 'tcards' : '' },
     h('thead', null, h('tr', null, columns.map(([t, , o]) => h('th', { class: o?.num ? 'num' : '' }, t)))),
     h('tbody', null, rows.map((r) => {
-      const tr = h('tr', { class: onrow ? 'link' : '' }, columns.map(([t, cell, o]) => h('td', { class: `${o?.num ? 'num' : ''} ${o?.cls || ''}`, data: { t } }, cell(r))));
+      const { class: news = '', style = {} } = mark?.(r) || {}, tr = h('tr', { class: `${onrow ? 'link' : ''} ${news}`, style }, columns.map(([t, cell, o]) => h('td', { class: `${o?.num ? 'num' : ''} ${o?.cls || ''}`, data: { t } }, cell(r))));
       if (onrow) { tr.tabIndex = 0; tr.addEventListener('click', (e) => { if (!e.target.closest('a,button,input,select')) onrow(r); }); tr.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target === tr) onrow(r); }); }
       return tr;
     }))));

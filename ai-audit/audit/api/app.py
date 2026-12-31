@@ -33,7 +33,7 @@ HEADERS = {
 class Interface(StaticFiles):
     """File types are fixed here: Windows takes them from the registry, where .js may be plain text."""
 
-    TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+    TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".webm": "video/webm", ".mp4": "video/mp4"}
 
     def file_response(self, full_path: Any, *args: Any, **kw: Any) -> Response:
         r = super().file_response(full_path, *args, **kw)

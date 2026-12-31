@@ -1,5 +1,5 @@
 // Claude, permission of the client, business profile, people, history, backups.
-import { h, fill, api, post, WEB, download, state, icon, button, badge, field, select, check, facts, table, panel, when, num, money, dur, isAdmin, canEdit, toast, ask, dialog, size, label, agent } from '../core.js';
+import { h, fill, api, post, WEB, download, state, icon, button, badge, field, select, check, facts, table, panel, when, num, money, dur, isAdmin, canEdit, toast, ask, dialog, size, label, agent, forWindow } from '../core.js';
 import { reloadBusinesses, refreshClaude } from '../app.js';
 import { connectClaude } from '../connect.js';
 
@@ -23,7 +23,8 @@ async function claude(box, biz) {
   const used = c.month.budget_usd ? Math.min(1, c.month.cost_usd / c.month.budget_usd) : 0;
   const calls = await api('/claude/calls?limit=60');
   fill(model, h('b', null, s.model), h('small', null, ` ${num(c.price.input)} $ за 1 млн входных токенов, ${num(c.price.output)} $ за 1 млн выходных`), button('Выбрать модель', async () => {
-    const list = await api('/claude/models');
+    const list = await forWindow(api('/claude/models'));
+    if (!list) return;
     const d = dialog('Модели Claude, доступные вашему ключу', table([['Модель', (m) => h('span', null, m.name, h('small', null, m.id)), { cls: 'main' }], ['Фото', (m) => (m.images ? 'да' : 'нет'), {}], ['Вход, $/млн', (m) => num(m.price[0]), { num: 1 }], ['Выход, $/млн', (m) => num(m.price[1]), { num: 1 }], ['', (m) => (m.id === s.model ? 'выбрана' : m.usable ? button('Выбрать', async () => { await api('/claude', { method: 'PATCH', body: { model: m.id } }); d.close(); await again(); refreshClaude(); }) : 'не подходит')]], list, { label: 'Модели' }), { wide: true });
   }, { disabled: !c.key.set, title: c.key.set ? '' : 'Сначала введите ключ' }));
   fill(box,

@@ -1,4 +1,6 @@
 // Puts the browser's own Python where the interface expects a server. Loaded before js/app.js.
+import { film } from './js/film.js';
+
 const root = document.getElementById('app');
 const waiting = new Map(), tools = new Map(), asks = new Map();
 let count = 0, worker, listener = null, ready, started = false;
@@ -7,8 +9,15 @@ const el = (tag, props, ...kids) => { const x = Object.assign(document.createEle
 // ---------- first screen ----------
 const bar = el('i'), line = el('p', { className: 'mute' }, 'Готовлю'), meter = el('span', { className: 't' }, bar);
 const mb = (n) => `${(n / 1048576).toFixed(0)}`;
+/** The same choice as in js/core.js, which is not loaded yet. */
+function moves() {
+  let choice = null;
+  try { choice = localStorage.getItem('motion'); } catch { /* a page without storage */ }
+  return choice ? choice === 'on' : !matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 function splash() {
-  root.replaceChildren(el('main', { id: 'main', className: 'center' }, el('div', { className: 'auth web-start' },
+  if (line.isConnected) return;
+  root.replaceChildren(el('main', { id: 'main', className: 'center gate' }, film(moves()), el('div', { className: 'auth web-start' },
     el('div', { className: 'brand big' }, el('i', { className: 'orb' }), el('div', {}, el('b', {}, 'AI Audit'), el('span', {}, 'Command Center'))),
     el('h1', {}, 'Программа запускается'), line, el('div', { className: 'meter' }, meter),
     el('p', { className: 'mute' }, 'Она работает прямо в вашем браузере. Файлы и расчёты остаются на этом устройстве.'))));
