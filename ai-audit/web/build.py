@@ -116,7 +116,7 @@ def build(out: Path) -> None:
 
     shutil.copytree(APP / "frontend/js", out / "js")
     shutil.copytree(APP / "frontend/css", out / "css")
-    shutil.copytree(APP / "frontend/img", out / "img", ignore=shutil.ignore_patterns("*.md"))
+    shutil.copytree(APP / "frontend/img", out / "img", ignore=shutil.ignore_patterns("*.md", "app-*.png"))
     for n in ("index.html", "page.js", "worker.js"):
         shutil.copy(HERE / n, out / n)
     notices.insert(0, (APP / "audit/assets/fonts/LICENSE-DejaVu.txt").read_text())
