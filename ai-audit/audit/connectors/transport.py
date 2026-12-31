@@ -114,7 +114,8 @@ def check_address(base_url: str, resolve: bool = True) -> str:
         except OSError as e:
             raise ConnectorError(f"Сервер {u.hostname} не найден") from e
         for ip in found:
-            if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            ip = getattr(ip, "ipv4_mapped", None) or ip
+            if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved and not ip.is_loopback:  # ::1, this computer, counts as reserved
                 raise ConnectorError("Этот адрес запрещён")
             if u.scheme == "http" and not (ip.is_private or ip.is_loopback):
                 raise ConnectorError("Через интернет подключайтесь только по https://, иначе пароль передаётся открыто")

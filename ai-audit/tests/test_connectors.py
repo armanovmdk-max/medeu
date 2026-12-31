@@ -482,3 +482,24 @@ async def test_onec_turnovers_are_compared_with_the_records(system, biz):
 async def test_own_document_names_are_suggested(system, biz):
     _, c = await pull(system, biz, documents({"Document_РеализацияМоя": []}), ["sales"])
     assert c.status == "error" and "Похожие опубликованные: Document_РеализацияМоя" in c.status_text
+
+
+def test_a_server_on_the_same_computer_is_allowed(monkeypatch):
+    """localhost is often two addresses, 127.0.0.1 and ::1, and Python calls the second one reserved."""
+    import socket
+
+    from audit.connectors.transport import check_address
+
+    def names(*ips):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(0, 0, 0, "", (ip, 80)) for ip in ips])
+
+    for ips in (("127.0.0.1", "::1"), ("::1",), ("::ffff:192.168.0.10",), ("fd00::10",)):
+        names(*ips)
+        assert check_address("http://localhost/base/") == "http://localhost/base", ips
+    for ip in ("169.254.169.254", "::ffff:169.254.169.254", "fe80::1", "0.0.0.0", "::", "240.0.0.1", "224.0.0.1"):
+        names("127.0.0.1", ip)
+        with pytest.raises(ConnectorError, match="запрещён"):
+            check_address("https://localhost/base")
+    names("::ffff:8.8.8.8")
+    with pytest.raises(ConnectorError, match="https"):
+        check_address("http://localhost/base")
