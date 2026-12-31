@@ -19,6 +19,7 @@ from defusedxml import ElementTree
 
 from audit.connectors.base import Connector, Pull, iso_date, num
 from audit.connectors.transport import ConnectorError, ReadOnlyClient
+from audit.core.logging import redact
 from audit.engine import taxonomy as tx
 
 ALLOW = (
@@ -71,7 +72,8 @@ class Iiko(Connector):
     # the server counts open sessions against the licence: the session is always closed
     async def __aenter__(self) -> Iiko:
         pw = hashlib.sha1(self.password.encode(), usedforsecurity=False).hexdigest()  # the format required by iiko
-        self.token = (await self.http.get("/resto/api/auth", {"login": self.login, "pass": pw})).decode().strip().strip('"')
+        # one attempt: the server may have given a session, and a licence with it, even when its answer was lost
+        self.token = (await self.http.get("/resto/api/auth", {"login": self.login, "pass": pw}, tries=1)).decode().strip().strip('"')
         if not self.token or len(self.token) > 200 or "<" in self.token:
             raise ConnectorError("iiko не выдал ключ сессии. Проверьте логин, пароль и адрес сервера")
         return self
@@ -281,9 +283,13 @@ def _xml(raw: bytes) -> list[Any]:
 
 def _json(raw: bytes) -> Any:
     try:
-        return json.loads(raw)
+        d = json.loads(raw)
     except ValueError as e:
         raise ConnectorError("iiko прислал ответ в неизвестном формате") from e
+    if isinstance(d, dict) and str(d.get("result") or "SUCCESS").upper() != "SUCCESS":  # a refusal comes with code 200 and must not look like an empty period
+        said = "; ".join(str(x.get("value") or x.get("code") or x) if isinstance(x, dict) else str(x) for x in d.get("errors") or [])
+        raise ConnectorError(f"iiko отклонил запрос: {redact(said)[:300] or d['result']}")
+    return d
 
 
 def _t(e: Any, tag: str) -> str | None:

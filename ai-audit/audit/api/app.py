@@ -20,6 +20,7 @@ from audit.core import backup
 from audit.core.config import get_settings
 from audit.core.events import bus, emit
 from audit.core.logging import get_logger, setup_logging
+from audit.core.queue import in_thread
 from audit.db import session
 
 log = get_logger("api")
@@ -53,6 +54,16 @@ async def _backups(hours: int) -> None:
             await asyncio.to_thread(emit, "backup.error", "Резервная копия не создана. Проверьте место на диске", level="error")
 
 
+async def _automatic(svc: Services, every: float) -> None:
+    """Loads on schedule. What was missed while the computer was off is done right after the start."""
+    while True:
+        try:
+            await in_thread(svc.conn.tick)
+        except Exception:  # noqa: BLE001 - the next look comes in a few seconds
+            log.exception("schedule failed")
+        await asyncio.sleep(every)
+
+
 def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
     """`transport` and `connector_factory` replace the network in tests."""
     s = get_settings()
@@ -67,14 +78,16 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
         bus.bind(asyncio.get_running_loop())
         await svc.queue.start()
         await asyncio.to_thread(svc.orch.recover)
-        timer = asyncio.create_task(_backups(s.backup_hours)) if s.backup_hours else None
+        timers = [asyncio.create_task(_backups(s.backup_hours))] if s.backup_hours else []
+        timers += [asyncio.create_task(_automatic(svc, s.auto_seconds))] if s.auto_seconds else []
         log.info("started", extra={"ctx": {"version": __version__}})
         try:
             yield
         finally:
             app.state.stopping.set()
-            if timer:
-                timer.cancel()
+            for t in timers:
+                t.cancel()
+            await asyncio.gather(*timers, return_exceptions=True)
             await svc.queue.stop()
             await svc.claude.aclose()
             bus.bind(None)

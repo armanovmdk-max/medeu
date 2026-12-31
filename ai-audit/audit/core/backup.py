@@ -6,9 +6,11 @@ Secrets inside the database stay encrypted; the master key is not copied.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sqlite3
+import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,8 +30,8 @@ def _db_path() -> Path | None:
 
 def create() -> dict[str, Any]:
     s = get_settings()
-    name = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-    dest = s.backups_dir / name
+    while (dest := s.backups_dir / (name := datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"))).exists():
+        time.sleep(0.2)
     dest.mkdir()
     src = _db_path()
     if src:
@@ -53,6 +55,29 @@ def prune() -> None:
     names = sorted(p.name for p in get_settings().backups_dir.iterdir() if _NAME.fullmatch(p.name))
     for n in names[: -get_settings().backup_keep]:
         shutil.rmtree(get_settings().backups_dir / n)
+
+
+def start_over() -> dict[str, Any]:
+    """One fresh copy instead of all the old ones: what was deleted from the program must not stay in its copies."""
+    s, r = get_settings(), create()
+    for p in list(s.backups_dir.iterdir()):
+        if _NAME.fullmatch(p.name) and p.name != r["name"]:
+            shutil.rmtree(p)
+    keep = set(json.loads((s.backups_dir / r["name"] / "manifest.json").read_text(encoding="utf-8"))["originals"])
+    for p in list((s.backups_dir / "originals").iterdir()):
+        if p.name not in keep:
+            storage_free(p)
+    if db := _db_path():
+        for p in db.parent.glob(f"{db.name}.before-*"):
+            p.unlink()
+    return r
+
+
+def storage_free(p: Path) -> None:
+    """Originals are read-only, and Windows does not delete read-only files."""
+    if p.exists():
+        os.chmod(p, 0o600)
+        p.unlink()
 
 
 def listing() -> list[dict[str, Any]]:

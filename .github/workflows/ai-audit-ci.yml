@@ -120,3 +120,33 @@ jobs:
           $l = (New-Object -ComObject Shell.Application).NameSpace([Environment]::GetFolderPath('Desktop')).ParseName('AI Audit.lnk').GetLink
           "$($l.Path) | $($l.WorkingDirectory)"
           if ($l.Path -ne (Join-Path $PWD 'START.bat')) { throw 'the shortcut is broken' }
+
+  server:
+    name: own server (Docker, HTTPS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ai-audit/deploy
+    env:
+      AUDIT_DOMAIN: localhost
+      AUDIT_SETUP_TOKEN: only-for-this-check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Opens over HTTPS, the first administrator needs the code, files of the exchange folder are taken
+        run: |
+          mkdir exchange && printf 'Дата;Товар;Сумма\n01.10.2026;Плов;500\n' > exchange/продажи.csv && touch -d '1 hour ago' exchange/продажи.csv
+          docker compose up -d --build --quiet-pull
+          for i in $(seq 60); do docker compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$RUNNER_TEMP/ca.crt" 2>/dev/null && curl -sf --cacert "$RUNNER_TEMP/ca.crt" https://localhost/api/health && break; sleep 1; done
+          ask() { curl -s --cacert "$RUNNER_TEMP/ca.crt" -b "$RUNNER_TEMP/ck" -c "$RUNNER_TEMP/ck" -H 'X-Audit: 1' -H 'Content-Type: application/json' "$@"; }
+          test "$(ask -o /dev/null -w '%{http_code}' https://localhost/api/setup -d '{"login":"owner","password":"owner-password"}')" = 403
+          ask https://localhost/api/setup -d '{"login":"owner","password":"owner-password","token":"only-for-this-check"}' | grep '"role":"admin"'
+          ask https://localhost/api/businesses -d '{"name":"Проверка"}' > /dev/null
+          ask https://localhost/api/businesses/1/connections -d '{"system":"folder","name":"x","base_url":"/etc"}' | grep 'внутри /exchange'
+          ask https://localhost/api/businesses/1/connections -d '{"system":"folder","name":"Обмен","base_url":"/exchange"}' > /dev/null
+          ask https://localhost/api/connections/1/sync -d '{"period_from":"2026-10-01","period_to":"2026-10-31"}'
+          for i in $(seq 30); do ask https://localhost/api/businesses/1/documents | grep -qE '"status":"(done|review)"' && break; sleep 1; done
+          ask https://localhost/api/businesses/1/documents | grep -E '"status":"(done|review)"'
+      - name: Log
+        if: always()
+        run: docker compose logs --tail 60

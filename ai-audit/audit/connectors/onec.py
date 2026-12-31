@@ -105,6 +105,10 @@ class OneC(Connector):
         ok = [self.datasets[k] for k, es in self.map.items() if k in self.datasets and any(_published(e, have) for e in es)]
         return f"Подключено. Опубликовано объектов: {len(have)}. Можно читать: " + (", ".join(ok) if ok else "ничего из ожидаемого. Опубликуйте документы в OData или задайте свои имена")
 
+    async def alive(self) -> None:
+        self._known = None
+        await self.known()
+
     async def pull(self, dataset: str, start: date, end: date) -> AsyncIterator[Pull]:
         if dataset in BALANCES:
             yield await self._balances(dataset, end)

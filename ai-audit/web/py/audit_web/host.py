@@ -18,7 +18,7 @@ from urllib.parse import unquote
 
 DATA = Path("/data")
 COPY = ("originals", "derived")
-os.environ.update(AUDIT_DATA_DIR=str(DATA), AUDIT_BACKUP_HOURS="0", AUDIT_SESSION_HOURS="1000000", AUDIT_MAX_UPLOAD_MB="50", AUDIT_LOG_LEVEL="WARNING")
+os.environ.update(AUDIT_DATA_DIR=str(DATA), AUDIT_BACKUP_HOURS="0", AUDIT_AUTO_SECONDS="0", AUDIT_SESSION_HOURS="1000000", AUDIT_MAX_UPLOAD_MB="50", AUDIT_LOG_LEVEL="WARNING")
 
 
 async def _inline(fn: Any, /, *args: Any, **kw: Any) -> Any:
@@ -170,7 +170,7 @@ class Host:
                 return await own(data)
         except ValueError as e:
             return 422, "application/json", "", json.dumps({"detail": str(e)}, ensure_ascii=False).encode()
-        if path.endswith("/report/pdf"):
+        if path.endswith(("/report/pdf", "/guides/1c/pdf", "/guides/iiko/pdf", "/guides/folder/pdf")):
             await self.bridge.need("report")
         if "/connections" in path and method != "GET":
             return 409, "application/json", "", json.dumps({"detail": "Страница не может соединиться с 1С или iiko. Загрузите выгрузку в «Документы» или используйте установленную программу"}, ensure_ascii=False).encode()

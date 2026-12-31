@@ -30,6 +30,7 @@ def init_engine(url: str) -> Engine:
             cur.execute("PRAGMA foreign_keys=ON")
             cur.execute(f"PRAGMA busy_timeout={BUSY_MS}")
             cur.execute("PRAGMA synchronous=NORMAL")
+            cur.execute("PRAGMA secure_delete=ON")  # deleted data is overwritten, not only forgotten
             cur.close()
     _factory = sessionmaker(_engine, expire_on_commit=False)
     return _engine
@@ -45,6 +46,15 @@ def create_schema() -> None:
     from audit.db import models
 
     models.Base.metadata.create_all(engine())
+
+
+def compact() -> None:
+    """Empties the free space of the database and its journal after deleting. PostgreSQL does it by itself."""
+    if engine().dialect.name != "sqlite":
+        return
+    with engine().connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+        c.exec_driver_sql("VACUUM")
+        c.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 @contextmanager

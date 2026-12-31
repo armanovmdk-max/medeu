@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
+from tests.fake_systems import serve
 from tests.server import running
 
 pytestmark = pytest.mark.ui
@@ -43,8 +44,13 @@ def test_every_section_and_button(tmp_path):
             d.ellipse((90 + n * 37, 110 + y * 90, 130 + n * 61, 140 + y * 90 + n * 5), outline="#223", width=3)
             d.text((600, 120 + y * 90), f"{n * 1000 + y * 137}", fill="#223", font_size=34)
         im.save(files / f"страница {n}.png")
-    with running(tmp_path / "data") as (url, _):
+    box = tmp_path / "Обмен"
+    box.mkdir()
+    (box / "остатки.csv").write_text("Дата;Товар;Остаток;Сумма\n31.10.2026;Рис;5;4000\n", encoding="utf-8")
+    os.utime(box / "остатки.csv", (1, 1))
+    with running(tmp_path / "data") as (url, _), serve() as fake:
         shots = os.environ.get("AUDIT_SHOTS", "")
-        r = subprocess.run(["node", str(HERE / "ui" / "smoke.js"), url, str(files), shots], env=env, capture_output=True, text=True, encoding="utf-8", timeout=170, check=False)
+        r = subprocess.run(["node", str(HERE / "ui" / "smoke.js"), url, str(files), shots, fake.url, str(box)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=240, check=False)
         print(r.stdout)
         assert r.returncode == 0, r.stdout + r.stderr
+        assert fake.writes == []  # not one attempt to change anything in iiko

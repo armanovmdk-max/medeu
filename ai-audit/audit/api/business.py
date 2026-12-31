@@ -8,29 +8,19 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 
 from audit import demo
 from audit.agents import cards
 from audit.agents.registry import AGENTS, PHASES
-from audit.api.deps import Admin, Auditor, Route, Svc, Viewer, act, allowed, business
+from audit.api.deps import Admin, Auditor, Route, Services, Svc, Viewer, act, allowed, business
+from audit.core import erase
 from audit.db.models import (
-    AgentTask,
-    ApiCall,
     Audit,
     Business,
-    Connection,
     Document,
-    Event,
-    Finding,
-    Job,
-    Journal,
     Membership,
-    Page,
-    Recommendation,
     Record,
-    RecordChange,
-    Report,
     utcnow,
 )
 from audit.db.session import session_scope
@@ -158,31 +148,41 @@ async def make_demo(u: Auditor, svc: Svc) -> dict:
     return {"id": biz}
 
 
-@router.delete("/businesses/{business_id}")
-def drop_demo(business_id: int, u: Admin, svc: Svc) -> dict:
-    """Only DEMO data can be deleted. Real documents are kept."""
-    if not business(u, business_id).demo:
-        raise HTTPException(409, "Удалить можно только DEMO-предприятие")
+def _stop_audits(business_id: int, svc: Services) -> None:
     with session_scope() as db:
-        audits = list(db.scalars(select(Audit).where(Audit.business_id == business_id)))
-        ids, docs = [a.id for a in audits], list(db.scalars(select(Document.id).where(Document.business_id == business_id)))
-        busy = [a.id for a in audits if a.status in ("running", "paused")]
+        busy = list(db.scalars(select(Audit.id).where(Audit.business_id == business_id, Audit.status.in_(("running", "paused")))))
     for i in busy:
         svc.orch.stop(i)
-    with session_scope() as db:
-        tasks = list(db.scalars(select(AgentTask.id).where(AgentTask.audit_id.in_(ids))))
-        db.execute(delete(Job).where(Job.kind == "document", Job.ref.in_(docs)))
-        db.execute(delete(Job).where(Job.kind == "agent", Job.ref.in_(tasks)))
-        db.execute(delete(RecordChange).where(RecordChange.record_id.in_(select(Record.id).where(Record.business_id == business_id))))
-        for m, cond in ((Report, Report.audit_id.in_(ids)), (Recommendation, Recommendation.audit_id.in_(ids)), (Finding, Finding.audit_id.in_(ids)), (AgentTask, AgentTask.audit_id.in_(ids)),
-                        (Audit, Audit.business_id == business_id), (Record, Record.business_id == business_id), (Page, Page.document_id.in_(docs)), (Document, Document.business_id == business_id),
-                        (Journal, Journal.business_id == business_id), (Connection, Connection.business_id == business_id), (Event, Event.business_id == business_id),
-                        (Membership, Membership.business_id == business_id), (Business, Business.id == business_id)):
-            db.execute(delete(m).where(cond))
-        for c in db.scalars(select(ApiCall).where(ApiCall.business_id == business_id)):  # costs stay in the log
-            c.business_id = None
+
+
+@router.delete("/businesses/{business_id}")
+def drop_demo(business_id: int, u: Admin, svc: Svc) -> dict:
+    """Only DEMO data goes at one click. A real client is deleted by `erase_business`, which asks for the name."""
+    if not business(u, business_id).demo:
+        raise HTTPException(409, "Удалить можно только DEMO-предприятие")
+    _stop_audits(business_id, svc)
+    erase.business(business_id)
     act(u, "demo.delete", business_id)
     return {"ok": True}
+
+
+class EraseIn(BaseModel):
+    name: str = Field(max_length=200, description="точное название предприятия: защита от случайного удаления")
+    copies: bool = Field(True, description="заменить старые резервные копии одной новой, без этих данных")
+
+
+@router.post("/businesses/{business_id}/erase")
+def erase_business(business_id: int, body: EraseIn, u: Admin, svc: Svc) -> dict:
+    """Everything about a client is deleted from this program for good. Nothing changes in the client's own systems."""
+    b = business(u, business_id)
+    if body.name.strip() != b.name.strip():
+        raise HTTPException(422, "Название не совпадает. Введите его так, как оно записано в программе")
+    if why := erase.running(business_id):
+        raise HTTPException(409, why)
+    _stop_audits(business_id, svc)
+    r = erase.with_copies(business_id, body.copies)
+    act(u, "business.erase", business_id, **r)
+    return r
 
 
 # ---------- dashboard ----------

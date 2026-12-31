@@ -12,6 +12,7 @@ In addition the owner is asked to create a user with read-only rights.
 from __future__ import annotations
 
 import asyncio
+import html
 import ipaddress
 import re
 import socket
@@ -26,6 +27,7 @@ from audit.core.queue import TemporaryError
 log = get_logger("connectors")
 MAX_ANSWER = 150 * 1024 * 1024
 SAFE_METHODS = frozenset({"GET", "HEAD"})
+NO_LICENCE = "Нет свободной лицензии"
 
 
 class WriteForbidden(PermissionError):
@@ -33,11 +35,70 @@ class WriteForbidden(PermissionError):
 
 
 class ConnectorError(RuntimeError):
-    pass
+    later = False  # nothing is wrong with the settings: an automatic load may try again in an hour
 
 
 class NoData(ConnectorError):
     """The section can be read, but this period is empty: other periods may still have data."""
+
+
+def _trusted() -> Any:
+    """Certificates known to this computer (a company may have its own) and the usual public ones."""
+    import ssl  # not in the page edition, which has no direct connections
+
+    import certifi
+
+    ctx = ssl.create_default_context()
+    ctx.load_verify_locations(certifi.where())
+    return ctx
+
+
+def _said(data: bytes) -> tuple[str, str]:
+    """(code, text) of an error in the words of the system: OData of 1C, or plain text of iiko or of a web server."""
+    text = data[:20000].decode("utf-8", "replace")
+    code = re.search(r'"code"\s*:\s*"?(-?\d+)|<(?:\w+:)?code>(-?\d+)<', text)
+    said = re.search(r'"value"\s*:\s*"((?:[^"\\]|\\.)*)"|<(?:\w+:)?message[^>]*>([^<]*)<', text) if "odata" in text.lower() else None
+    if said:
+        plain = (said[1] or said[2] or "").replace('\\"', '"').replace("\\n", " ").replace("\\r", "")
+    else:
+        code, plain = None, re.sub(r"(?s)<(style|script|title).*?</\1>|<[^>]+>", " ", text)
+    return next((g for g in code.groups() if g), "") if code else "", redact(" ".join(html.unescape(plain).split()))[:300]
+
+
+def refusal(status: int, data: bytes, path: str) -> tuple[str, bool]:
+    """Why the system refused, what to do about it, and whether it makes sense to repeat the request."""
+    code, said = _said(data)
+    quote = f". Ответ: «{said}»" if said else ""
+    if re.search(r"licen[sc]e|лицензи", said, re.I) and status >= 400:
+        return f"{NO_LICENCE}{quote}. Закройте лишние сеансы или добавьте лицензию", status >= 500
+    if code and (status in (401, 403) or code == "20"):  # the password is right: 1C itself answers
+        return f"Вход выполнен, но не хватает прав на чтение{quote}", False
+    if status == 401:
+        return "Неверный логин или пароль (401)", False
+    if status == 403:
+        return f"Доступ отклонён (403): проверьте логин, пароль и права на чтение{quote}", False
+    if status == 404:
+        return f"Раздел не найден (404): {path.split('?')[0][:120]}", False
+    if status == 405:
+        return "Сервер не разрешает читать этот раздел запросом GET (405). Другие запросы программа не отправляет: загрузите этот раздел файлом", False
+    if status < 500 and status != 429:
+        return f"Сервер отклонил запрос ({status}){quote}", False
+    if code:
+        return f"Система не смогла выполнить запрос ({status}){quote}", False
+    return f"Сервер временно недоступен ({status}){quote}", True
+
+
+def no_link(e: httpx.TransportError) -> tuple[str, bool]:
+    """Why there is no connection, in the words an administrator can act on."""
+    if "CERTIFICATE" in str(e).upper():
+        return "Сертификат сервера не проходит проверку: он самоподписанный, просрочен или выдан на другое имя. Попросите администратора поставить действующий сертификат, проверку программа не отключает", False
+    if isinstance(e, httpx.ConnectTimeout):
+        return "Сервер не отвечает: проверьте адрес, порт и брандмауэр", True
+    if isinstance(e, httpx.ReadTimeout):
+        return "Сервер не успел ответить. Уменьшите период или повторите позже", True
+    if isinstance(e, httpx.ConnectError):
+        return "Не удалось соединиться: сервер выключен, порт закрыт или адрес указан неверно", True
+    return f"Связь с сервером прервалась ({type(e).__name__})", True
 
 
 def check_address(base_url: str, resolve: bool = True) -> str:
@@ -81,10 +142,12 @@ class _Guard(httpx.AsyncBaseTransport):
 
 
 class ReadOnlyClient:
+    pause = 0.5  # seconds before the second attempt
+
     def __init__(self, base_url: str, allow: tuple[str, ...], *, auth: tuple[str, str] | None = None, transport: httpx.AsyncBaseTransport | None = None, timeout: float = 120) -> None:
         self.base = check_address(base_url, resolve=transport is None)
         u = httpx.URL(self.base)
-        guard = _Guard(transport or httpx.AsyncHTTPTransport(retries=1), (u.scheme, u.host, u.port), tuple(re.compile(a) for a in allow), u.path.rstrip("/"))
+        guard = _Guard(transport or httpx.AsyncHTTPTransport(retries=1, verify=_trusted()), (u.scheme, u.host, u.port), tuple(re.compile(a) for a in allow), u.path.rstrip("/"))
         self._http = httpx.AsyncClient(transport=guard, auth=auth, timeout=timeout, follow_redirects=False, trust_env=transport is None, headers={"Accept-Language": "ru"})
 
     async def __aenter__(self) -> ReadOnlyClient:
@@ -93,8 +156,8 @@ class ReadOnlyClient:
     async def __aexit__(self, *_: Any) -> None:
         await self._http.aclose()
 
-    async def get(self, path: str, params: list[tuple[str, str]] | dict[str, str] | None = None, cookies: dict[str, str] | None = None) -> bytes:
-        for attempt in range(3):
+    async def get(self, path: str, params: list[tuple[str, str]] | dict[str, str] | None = None, cookies: dict[str, str] | None = None, tries: int = 3) -> bytes:
+        for attempt in range(1, tries + 1):
             try:
                 headers = {"Cookie": "; ".join(f"{k}={v}" for k, v in cookies.items())} if cookies else None
                 async with self._http.stream("GET", self.base + path, params=params, headers=headers) as r:
@@ -107,15 +170,13 @@ class ReadOnlyClient:
                     return bytes(data)
                 if r.status_code < 400:
                     raise ConnectorError("Сервер перенаправляет на другой адрес. Укажите точный адрес API")
-                if r.status_code in (401, 403):
-                    raise ConnectorError(f"Доступ отклонён ({r.status_code}): проверьте логин, пароль и права на чтение")
-                if r.status_code == 404:
-                    raise ConnectorError(f"Раздел не найден (404): {path.split('?')[0][:120]}")
-                if r.status_code < 500 and r.status_code != 429:
-                    raise ConnectorError(f"Сервер отклонил запрос ({r.status_code}): {redact(bytes(data[:300]).decode('utf-8', 'replace'))}")
-                why = f"Сервер временно недоступен ({r.status_code})"
-            except httpx.TransportError as e:
-                why = f"Нет связи с сервером ({type(e).__name__})"
-            if attempt < 2:
-                await asyncio.sleep(2 ** attempt * (0.5 if self._http.timeout.read and self._http.timeout.read > 5 else 0.01))
+                why, again = refusal(r.status_code, bytes(data), path)
+            except httpx.TransportError as x:
+                why, again = no_link(x)
+            if not again:
+                e = ConnectorError(why)
+                e.later = why.startswith(NO_LICENCE)
+                raise e
+            if attempt < tries:
+                await asyncio.sleep(self.pause * 2 ** (attempt - 1))
         raise TemporaryError(why)

@@ -16,7 +16,7 @@ from audit.connectors.onec import ALLOW, DEFAULT, OneC
 from audit.connectors.service import ConnectorService, months, schedule
 from audit.connectors.transport import ConnectorError, ReadOnlyClient, WriteForbidden
 from audit.core import vault
-from audit.db.models import Connection, Document, Record
+from audit.db.models import Connection, Document, Plan, Record
 from audit.db.session import session_scope
 from audit.engine.detectors import Detectors
 from audit.engine.ledger import Scope, load
@@ -215,6 +215,72 @@ async def test_wrong_password_and_server_error(system, biz, monkeypatch):
     svc = ConnectorService(s.queue, s.docs, lambda c, pw: OneC(c.base_url, c.login, pw, {}, transport=srv))
     r = await svc.test(connect(biz, "1c", "https://1c.example/base"))
     assert r["status"] == "error" and "логин" in r["text"]
+
+
+@pytest.mark.parametrize(("status", "body", "text", "again"), [
+    (401, "<html><style>x</style><body>Идентификация пользователя не выполнена</body></html>", "Неверный логин или пароль", False),
+    (401, '{"odata.error":{"code":"20","message":{"lang":"ru","value":"Доступ запрещен"}}}', "Вход выполнен, но не хватает прав на чтение. Ответ: «Доступ запрещен»", False),
+    (403, "License enhancement is required: no connections available for module 2000.", "Нет свободной лицензии", False),
+    (500, '{"odata.error":{"code":"-1","message":{"value":"Не обнаружено свободной лицензии!"}}}', "Нет свободной лицензии", True),
+    (500, '<m:error xmlns:m="odata"><m:code>-1</m:code><m:message xml:lang="ru">Поле объекта не обнаружено</m:message></m:error>', "Система не смогла выполнить запрос (500). Ответ: «Поле объекта не обнаружено»", False),
+    (500, "<html><body>Internal Server Error</body></html>", "Сервер временно недоступен (500)", True),
+    (404, "", "Раздел не найден (404): /odata/x", False), (405, "", "запросом GET (405)", False), (429, "", "временно недоступен (429)", True),
+])
+def test_refusals_say_what_to_do(status, body, text, again):
+    why, repeat = transport.refusal(status, body.encode(), "/odata/x?$filter=1")
+    assert text in why and repeat is again and "<" not in why
+
+
+async def test_self_signed_certificate_is_explained(tmp_path):
+    import datetime as dt
+    import ssl
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key, name, now = ec.generate_private_key(ec.SECP256R1()), x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")]), dt.datetime.now(dt.timezone.utc)
+    crt = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now - dt.timedelta(days=1)).not_valid_after(now + dt.timedelta(days=1)).add_extension(
+        x509.SubjectAlternativeName([x509.DNSName("localhost")]), False).sign(key, hashes.SHA256())
+    pem = tmp_path / "x.pem"
+    pem.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()) + crt.public_bytes(serialization.Encoding.PEM))
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pem)
+    srv = HTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        async with ReadOnlyClient(f"https://localhost:{srv.server_port}", (r"/x",)) as c:
+            with pytest.raises(ConnectorError, match="Сертификат сервера"):
+                await c.get("/x")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+async def test_iiko_signs_in_once(system, biz):
+    """Each attempt may take a licence, so a lost answer is not repeated."""
+    srv = Server(lambda p, q: (503, "no"))
+    with pytest.raises(transport.TemporaryError):
+        async with Iiko("https://chain.example", "audit", "123", {}, transport=srv):
+            pass
+    assert len(srv.seen) == 1
+
+
+async def test_one_failing_section_does_not_stop_the_others(system, biz, monkeypatch):
+    monkeypatch.setattr(ReadOnlyClient, "pause", 0)
+    s = system()
+    srv = Server(lambda p, q: (500, "Internal Server Error") if p.endswith("incomingInvoice") else {"result": "ERROR", "errors": [{"value": "Нет права"}]} if p.endswith("/writeoff") else iiko(p, q))
+    ConnectorService(s.queue, s.docs, lambda c, pw: Iiko(c.base_url, c.login, pw, c.config or {}, transport=srv))
+    cid = connect(biz, "iiko", "https://chain.example/resto")
+    schedule(s.queue, cid, date(2026, 11, 1), date(2026, 11, 30), ["purchases", "sales", "writeoffs", "cash"])
+    await settle(s)
+    with session_scope() as db:
+        c, p = db.get(Connection, cid), db.get(Plan, cid)
+    assert c.status == "ok" and rows(kind="sale") and rows(kind="cash_close")
+    assert "Приходные накладные: Сервер временно недоступен (500)" in c.status_text and "iiko отклонил запрос: Нет права" in c.status_text
+    assert p.last["ok"] and p.attempts == 1, "an automatic load will come back for the missing part"
 
 
 def balances(registers, extra=()):

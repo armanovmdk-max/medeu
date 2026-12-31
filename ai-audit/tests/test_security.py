@@ -4,6 +4,7 @@ import mimetypes
 import re
 from pathlib import Path
 
+from audit.core.config import get_settings
 from audit.db.models import Business, Document, Record
 from audit.db.session import session_scope
 from tests.conftest import xlsx
@@ -18,6 +19,8 @@ BODY = {
     ("PUT", "/api/documents/{document_id}/mapping"): {"name": "Лист1", "header_row": 0, "dataset": "sales", "columns": {"0": "date", "3": "amount"}},
     ("POST", "/api/findings/{finding_id}/decision"): {"decision": "confirmed", "comment": "x"},
     ("POST", "/api/businesses/{business_id}/connections"): {"system": "1c", "name": "x", "base_url": "https://x.example", "read_only_user": True},
+    ("PUT", "/api/connections/{connection_id}/control"): {"month": "2026-10", "kind": "sale", "value": 1},
+    ("POST", "/api/businesses/{business_id}/erase"): {"name": "Чужое"},
     ("POST", "/api/connections/{connection_id}/sync"): {"period_from": "2026-10-01", "period_to": "2026-10-02"},
 }
 
@@ -118,3 +121,17 @@ def test_interface_does_not_depend_on_file_types_of_the_computer(server, monkeyp
     got = {p: c.get(p).headers["content-type"].split(";")[0] for p in ("/", "/js/app.js", "/js/views/command.js", "/css/app.css", "/icon.svg", "/img/core.webp", "/img/team.webm", "/img/team.mp4")}
     assert got == {"/": "text/html", "/js/app.js": "text/javascript", "/js/views/command.js": "text/javascript", "/css/app.css": "text/css", "/icon.svg": "image/svg+xml",
                    "/img/core.webp": "image/webp", "/img/team.webm": "video/webm", "/img/team.mp4": "video/mp4"}
+
+
+def test_a_stranger_behind_the_proxy_does_not_lock_everybody_out(server, monkeypatch):  # noqa: F811
+    """Through an HTTPS entrance all requests come from one address: failures are counted by the visitor the entrance names."""
+    c = server()
+    admin(c)
+    monkeypatch.setattr(get_settings(), "behind_proxy", True)
+
+    def sign_in(login, password, via):
+        return c.post("/api/login", json={"login": login, "password": password}, headers={"X-Forwarded-For": via}).status_code
+
+    codes = [sign_in(f"nobody{n}", "guess-guess", f"1.2.3.{n}, 203.0.113.9") for n in range(9)]
+    assert codes[0] == 401 and codes[-1] == 429, "the first address is invented by the stranger and does not help"
+    assert sign_in("boss", PW, "198.51.100.7") == 200

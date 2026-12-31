@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!audit
+!frontend
+**/__pycache__
+**/*.pyc

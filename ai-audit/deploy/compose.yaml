@@ -1,0 +1,35 @@
+# The program and an HTTPS entrance in front of it. Start: docker compose up -d
+# The program itself has no open port: it is reached only through the entrance.
+services:
+  audit:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ:-Asia/Almaty}
+      AUDIT_SETUP_TOKEN: ${AUDIT_SETUP_TOKEN:?Придумайте код первого входа и запишите его в deploy/.env}
+      AUDIT_SECRET_KEY: ${AUDIT_SECRET_KEY:-}
+      AUDIT_ANTHROPIC_API_KEY: ${AUDIT_ANTHROPIC_API_KEY:-}
+    volumes:
+      - data:/data
+      - ${AUDIT_EXCHANGE:-./exchange}:/exchange:ro # exports, scans and photographs: read only
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [audit]
+    ports: ["80:80", "443:443"]
+    environment:
+      AUDIT_DOMAIN: ${AUDIT_DOMAIN:?Укажите адрес сайта в deploy/.env, например audit.example.kz}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+
+volumes:
+  data:
+  caddy:

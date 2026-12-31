@@ -132,9 +132,9 @@ class Connection(Base):
     __tablename__ = "connections"
     id: Mapped[int] = mapped_column(primary_key=True)
     business_id: Mapped[int] = mapped_column(ForeignKey("businesses.id", ondelete="CASCADE"))
-    system: Mapped[str] = mapped_column(String(20))  # 1c | iiko
+    system: Mapped[str] = mapped_column(String(20))  # 1c | iiko | folder
     name: Mapped[str] = mapped_column(String(200))
-    base_url: Mapped[str] = mapped_column(String(500))
+    base_url: Mapped[str] = mapped_column(String(500))  # a folder: its path
     login: Mapped[str] = mapped_column(String(200), default="")
     config: Mapped[dict[str, Any]] = mapped_column(default=dict)
     status: Mapped[str] = mapped_column(String(20), default="new")  # new | ok | error
@@ -146,6 +146,24 @@ class Connection(Base):
     @property
     def secret_name(self) -> str:
         return f"connection:{self.id}"
+
+
+class Plan(Base):
+    """Automatic work of a connection: when to load, what came of it, what can be read, what was compared."""
+    __tablename__ = "connection_plans"
+    connection_id: Mapped[int] = mapped_column(ForeignKey("connections.id", ondelete="CASCADE"), primary_key=True)
+    every: Mapped[str] = mapped_column(String(8), default="")  # empty: off | hour | day | week
+    at: Mapped[str] = mapped_column(String(5), default="04:00")  # by the clock of this computer
+    months: Mapped[int] = mapped_column(default=3)  # this month and the ones before it: read again and audited each time
+    audit: Mapped[bool] = mapped_column(Boolean, default=True)
+    use_ai: Mapped[bool] = mapped_column(Boolean, default=False)
+    next_at: Mapped[datetime | None]
+    attempts: Mapped[int] = mapped_column(default=0)  # failed in a row
+    run: Mapped[dict[str, Any]] = mapped_column(default=dict)  # documents of the last load that are still being processed
+    last: Mapped[dict[str, Any]] = mapped_column(default=dict)  # the result shown to the owner
+    access: Mapped[dict[str, Any]] = mapped_column(default=dict)  # last check of every section
+    control: Mapped[dict[str, Any]] = mapped_column(default=dict)  # totals typed in from the reports of the client's system
+    seen: Mapped[dict[str, Any]] = mapped_column(default=dict)  # files of a folder: time and size
 
 
 # ---------- documents ----------
