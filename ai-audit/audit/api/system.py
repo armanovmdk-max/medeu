@@ -9,14 +9,14 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import func, select
 
 from audit.ai import client as cl
 from audit.ai import pricing
-from audit.api.deps import Admin, Auditor, Route, Svc, Viewer, act, allowed, business, owned
+from audit.api.deps import Admin, Auditor, Route, Svc, Viewer, act, allowed, business, here, owned
 from audit.connectors import control, guide
 from audit.connectors.folder import check_folder
 from audit.connectors.service import SYSTEMS, next_time, plan_of, schedule, schedule_probe
@@ -92,7 +92,7 @@ def connections(business_id: int, u: Viewer) -> list[dict]:
         return [_conn(c, p) for c, p in db.execute(select(Connection, Plan).outerjoin(Plan, Plan.connection_id == Connection.id).where(Connection.business_id == business_id).order_by(Connection.id))]
 
 
-@router.post("/businesses/{business_id}/connections")
+@router.post("/businesses/{business_id}/connections", dependencies=[Depends(here)])
 def add_connection(business_id: int, body: ConnectionIn, u: Admin) -> dict:
     business(u, business_id)
     if body.system != "folder" and not body.read_only_user:
@@ -109,7 +109,7 @@ def add_connection(business_id: int, body: ConnectionIn, u: Admin) -> dict:
     return out
 
 
-@router.patch("/connections/{connection_id}")
+@router.patch("/connections/{connection_id}", dependencies=[Depends(here)])
 def edit_connection(connection_id: int, body: ConnectionPatch, u: Admin) -> dict:
     c0 = owned(u, Connection, connection_id)
     url = _address(c0.system, body.base_url) if body.base_url else None
@@ -303,7 +303,7 @@ async def edit_claude(body: ClaudePatch, u: Admin, svc: Svc) -> dict:
     return await asyncio.to_thread(_claude_view)
 
 
-@router.put("/claude/key")
+@router.put("/claude/key", dependencies=[Depends(here)])
 def put_key(body: Key, u: Admin) -> dict:
     v = body.key.get_secret_value().strip()
     if not v.startswith("sk-ant-") or not 20 <= len(v) <= 300 or any(ch.isspace() for ch in v):

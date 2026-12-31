@@ -75,6 +75,12 @@ def current(request: Request) -> User:
     return u
 
 
+def here(request: Request) -> None:
+    """Keys, passwords and folders are not taken from a telephone in Wi-Fi: there they would go unencrypted."""
+    if request.scope.get("lan"):
+        raise HTTPException(403, "Это делается на самом компьютере: по Wi-Fi пароли и ключи идут без шифрования. Для входа возьмите код: «Настройки» → «На телефоне»")
+
+
 def _role(name: str):
     def check(u: Annotated[User, Depends(current)]) -> User:
         if security.ROLES[u.role] < security.ROLES[name]:

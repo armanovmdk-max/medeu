@@ -14,9 +14,10 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from audit import __version__
-from audit.api import account, audits, business, documents, system
+from audit.api import account, audits, business, documents, phone, system
 from audit.api.deps import Out, Services
 from audit.core import backup
+from audit.core import phone as telephone
 from audit.core.config import get_settings
 from audit.core.events import bus, emit
 from audit.core.logging import get_logger, setup_logging
@@ -34,7 +35,7 @@ HEADERS = {
 class Interface(StaticFiles):
     """File types are fixed here: Windows takes them from the registry, where .js may be plain text."""
 
-    TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".webm": "video/webm", ".mp4": "video/mp4"}
+    TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".png": "image/png", ".webmanifest": "application/manifest+json", ".webm": "video/webm", ".mp4": "video/mp4"}
 
     def file_response(self, full_path: Any, *args: Any, **kw: Any) -> Response:
         r = super().file_response(full_path, *args, **kw)
@@ -80,11 +81,17 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
         await asyncio.to_thread(svc.orch.recover)
         timers = [asyncio.create_task(_backups(s.backup_hours))] if s.backup_hours else []
         timers += [asyncio.create_task(_automatic(svc, s.auto_seconds))] if s.auto_seconds else []
+        if s.local and not s.cookie_secure and (p := await asyncio.to_thread(telephone.saved)).get("on"):
+            try:
+                await app.state.door.open(p.get("port", 0))
+            except OSError:  # the program itself works all the same
+                log.exception("door not opened")
         log.info("started", extra={"ctx": {"version": __version__}})
         try:
             yield
         finally:
             app.state.stopping.set()
+            await app.state.door.close()
             for t in timers:
                 t.cancel()
             await asyncio.gather(*timers, return_exceptions=True)
@@ -93,6 +100,7 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
             bus.bind(None)
 
     app = FastAPI(title="AI Audit Command Center", version=__version__, lifespan=lifespan, default_response_class=Out, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.door, app.state.codes = telephone.Door(app), telephone.Codes()
 
     @app.middleware("http")
     async def guard(request: Request, call_next: Any) -> Response:
@@ -103,7 +111,8 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
                 return Out({"detail": "Запрос отклонён: он пришёл не со страницы системы"}, 403)
         r = await call_next(request)
         for k, v in HEADERS.items():
-            r.headers.setdefault(k, v)
+            if not (request.scope.get("lan") and k.startswith("Cross-Origin")):  # browsers know this one over HTTPS only and complain
+                r.headers.setdefault(k, v)
         if request.url.path.startswith("/api/"):
             r.headers.setdefault("Cache-Control", "no-store")
         else:
@@ -119,7 +128,7 @@ def create_app(transport: Any = None, connector_factory: Any = None) -> FastAPI:
     def health() -> dict:
         return {"ok": True, "app": "ai-audit", "version": __version__}
 
-    for r in (account.router, business.router, documents.router, audits.router, system.router):
+    for r in (account.router, business.router, documents.router, audits.router, system.router, phone.router):
         app.include_router(r)
 
     @app.get("/api/{rest:path}")

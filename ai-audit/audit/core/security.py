@@ -45,11 +45,11 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_session(db: Session, user: User) -> str:
+def create_session(db: Session, user: User, hours: int = 0) -> str:
     token = secrets.token_urlsafe(32)
     db.execute(delete(LoginSession).where(LoginSession.expires_at < utcnow()))
     db.add(LoginSession(token_hash=_digest(token), user_id=user.id,
-                        expires_at=utcnow() + timedelta(hours=get_settings().session_hours)))
+                        expires_at=utcnow() + timedelta(hours=hours or get_settings().session_hours)))
     db.flush()
     return token
 

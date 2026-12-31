@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from audit.core import backup
+from audit.core import backup, phone
 from audit.core.config import get_settings
 from audit.db.models import Connection
 from audit.db.session import session_scope
@@ -20,7 +20,9 @@ def report() -> list[dict[str, Any]]:
     def add(title: str, state: str, text: str) -> None:
         out.append({"title": title, "state": state, "text": text})
 
-    if s.local:
+    if s.local and not s.cookie_secure and phone.saved().get("on"):
+        add("Доступ к программе", "warn", "Программа открыта и для телефонов в вашей сети Wi-Fi, без шифрования. Включайте это только в своей сети с паролем. В кафе и гостиницах выключайте: Настройки → На телефоне.")
+    elif s.local:
         add("Доступ к программе", "good", "Программа открывается только на этом компьютере.")
     elif s.cookie_secure:
         add("Доступ к программе", "good", "Программа открыта для сети, вход защищён HTTPS.")

@@ -1,7 +1,7 @@
 // DOM, API, formats, dialogs. Text from documents only ever goes through textContent.
 /** Set by web/page.js when the program runs inside a web page: requests, events, pictures and files go through it. */
 export const WEB = globalThis.AUDIT_WEB || null;
-export const state = { user: null, dict: null, businesses: [], biz: null, claude: null, visit: 0 };
+export const state = { user: null, dict: null, businesses: [], biz: null, claude: null, visit: 0, lan: false };
 
 const SVG = 'http://www.w3.org/2000/svg';
 function build(el, props, kids) {
@@ -31,7 +31,7 @@ const ICONS = {
   chart: 'M4 20h16M7 16v-5M12 16V6M17 16v-8', search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M16 16l5 5', profit: 'M4 16l5-5 4 3 7-8M15 6h5v5', report: 'M5 3h14v18H5zM8 8h8M8 12h8M8 16h5', plug: 'M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4',
   gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6M12 3v3M12 18v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M4.2 16.5L6.8 15M17.2 9l2.6-1.5', upload: 'M12 16V4M7 9l5-5 5 5M4 20h16', play: 'M7 4l12 8-12 8z', pause: 'M8 5v14M16 5v14', stop: 'M6 6h12v12H6z',
   repeat: 'M4 12a8 8 0 0 1 14-5l2 2M20 4v5h-5M20 12a8 8 0 0 1-14 5l-2-2M4 20v-5h5', down: 'M12 4v11M7 11l5 5 5-5M4 20h16', close: 'M6 6l12 12M18 6L6 18', ok: 'M5 12l5 5L20 7', warn: 'M12 4l9 16H3zM12 10v4M12 17v.5', more: 'M5 12h.1M12 12h.1M19 12h.1',
-  camera: 'M4 8h4l2-3h4l2 3h4v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', rotate: 'M20 12a8 8 0 1 1-3-6.2M20 3v5h-5', back: 'M15 5l-7 7 7 7', edit: 'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2', user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 20a7 7 0 0 1 14 0',
+  phone: 'M7 3h10v18H7zM11 18h2', camera: 'M4 8h4l2-3h4l2 3h4v11H4zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7', rotate: 'M20 12a8 8 0 1 1-3-6.2M20 3v5h-5', back: 'M15 5l-7 7 7 7', edit: 'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3', lock: 'M6 11h12v9H6zM9 11V8a3 3 0 0 1 6 0v3', clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16M12 8v4l3 2', user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8M5 20a7 7 0 0 1 14 0',
 };
 export const icon = (name, cls = '') => s('svg', { viewBox: '0 0 24 24', class: `ico ${cls}`, 'aria-hidden': 'true' }, s('path', { d: ICONS[name] || ICONS.more }));
 
@@ -69,10 +69,10 @@ export function live(onState) {
   open();
 }
 export function onEvent(fn, signal) { listeners.add(fn); signal?.addEventListener('abort', () => listeners.delete(fn)); }
-/** Runs `fn` at most once per `ms`, always once more after the last call. */
+/** Runs `fn` at most once per `ms`, always once more after the last call. A lost connection is shown by the dot; what was missed comes after it returns. */
 export function throttle(fn, ms) {
   let t = 0, busy = false, again = false;
-  const run = async () => { busy = true; again = false; try { await fn(); } finally { busy = false; if (again) t = setTimeout(run, ms); } };
+  const run = async () => { busy = true; again = false; try { await fn(); } catch (e) { if (e.status !== 0) throw e; } finally { busy = false; if (again) t = setTimeout(run, ms); } };
   return () => { if (busy) { again = true; return; } clearTimeout(t); t = setTimeout(run, ms); };
 }
 
