@@ -1,5 +1,6 @@
 // Upload and the register of documents.
 import { h, fill, $, api, state, icon, button, status, dialog, onEvent, throttle, select, entries, field, table, period, when, num, plural, label, go, canEdit, toast, link, empty, picture, changes, waits } from '../core.js';
+import { cameraButton } from '../camera.js';
 
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.xlsx,.xlsm,.xls,.csv,.tsv,.txt,.docx,.json,image/*';
 
@@ -19,9 +20,9 @@ export async function send(biz, files, extra, onProgress) {
   return res;
 }
 export function dropzone(onfiles, text = 'Перетащите файлы сюда или выберите') {
-  const input = h('input', { type: 'file', multiple: true, accept: ACCEPT, class: 'vh' }), cam = h('input', { type: 'file', accept: 'image/*', capture: 'environment', class: 'vh' });
-  for (const i of [input, cam]) i.addEventListener('change', () => { if (i.files.length) onfiles([...i.files]); i.value = ''; });
-  const z = h('div', { class: 'drop' }, icon('upload'), h('p', null, text), h('small', null, 'JPG, PNG, HEIC, PDF, Excel, CSV, Word. Оригиналы сохраняются без изменений'), h('div', { class: 'row' }, h('label', { class: 'btn primary' }, icon('docs'), 'Выбрать файлы', input), h('label', { class: 'btn cam' }, icon('camera'), 'Снять страницу', cam)));
+  const input = h('input', { type: 'file', multiple: true, accept: ACCEPT, class: 'vh' });
+  input.addEventListener('change', () => { if (input.files.length) onfiles([...input.files]); input.value = ''; });
+  const z = h('div', { class: 'drop' }, icon('upload'), h('p', null, text), h('small', null, 'JPG, PNG, HEIC, PDF, Excel, CSV, Word. Оригиналы сохраняются без изменений'), h('div', { class: 'row' }, h('label', { class: 'btn primary' }, icon('docs'), 'Выбрать файлы', input), cameraButton(onfiles)));
   z.addEventListener('dragover', (e) => { e.preventDefault(); z.classList.add('over'); });
   z.addEventListener('dragleave', () => z.classList.remove('over'));
   z.addEventListener('drop', (e) => { e.preventDefault(); z.classList.remove('over'); if (e.dataTransfer.files.length) onfiles([...e.dataTransfer.files]); });
