@@ -2,6 +2,7 @@
 const { chromium, devices } = require('playwright');
 const fs = require('fs');
 const path = require('path');
+const speaker = require('./speaker.js');
 const [, , base, dir, shots, fake, box] = process.argv;
 const errors = [];
 const step = (t) => console.log(`ok  ${t}`);
@@ -73,6 +74,29 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   must((await scene()).flying === 0 && await p.evaluate(() => document.documentElement.classList.contains('calm') && document.getAnimations().length === 0), 'кнопка «Движение» останавливает всё');
   await same('без движения состояние агентов как в базе');
   await btn('Движение').click(); must(await p.evaluate(() => document.getAnimations().length > 13), 'движение включается обратно');
+
+  // the voices: nothing before a press, every agent in turn, only voices of the device
+  const hall = async (...voices) => {
+    const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, storageState: await ctx.storageState(), locale: 'ru-RU' }), v = await c.newPage(); v.setDefaultTimeout(20000); v.on('pageerror', (e) => errors.push(`voice: ${e.message}`));
+    await c.addInitScript(speaker, [voices, 2]); await v.goto(`${base}/#/1/settings`); await v.waitForSelector('.view.settings > :not(.boot)'); await v.evaluate(() => { localStorage.motion = 'off'; }); await v.goto(`${base}/#/1/command`); await v.reload(); await btn('Голос', v).waitFor(); return v;
+  };
+  const far = await hall(['Online', 'ru-RU', false], ['David', 'en-US', true]);
+  await btn('Голос', far).click(); await far.getByRole('heading', { name: 'Нет русского голоса' }).waitFor();
+  must(await far.evaluate(() => said.length === 0 && document.querySelector('[aria-label="Голос"]').getAttribute('aria-pressed') === 'false'), 'голосом из интернета программа не говорит'); await far.close();
+  const v = await hall(['Irina', 'ru-RU', true], ['Online', 'ru-RU', false], ['Pavel', 'ru_RU', true]), said = () => v.evaluate(() => window.said), quiet_ = () => v.waitForFunction(() => !speechSynthesis.speaking);
+  await v.waitForTimeout(900); must((await said()).length === 0, 'без нажатия агенты молчат');
+  await btn('Голос', v).click(); await btn('Послушать ход', v).click(); await btn('К итогу', v).waitFor(); await btn('К итогу', v).waitFor({ state: 'hidden' });
+  const all = (await said()).slice(1), order = [...new Set(all.map((x) => x.who))];
+  must(order.length === 13 && new Set(all.map((x) => `${x.voice} ${x.tone}`)).size === 13 && !all.some((x) => x.voice === 'Online'), `говорит каждый из 13 агентов, каждый по-своему: ${order.join(', ')}`);
+  must(all.every((x) => x.bubble.length > 10) && all.at(-1).text.endsWith('тенге.') && !all.some((x) => /[«»₸→]|\d \d{3}/.test(x.text)), 'слова видны рядом с агентом, суммы произносятся целиком');
+  const people = await v.evaluate(async () => { const get = async (u) => (await fetch(`/api${u}`)).json(), all_ = []; for (const d of await get('/businesses/1/documents')) for (const r of (await get(`/documents/${d.id}/records?limit=500`)).rows) all_.push(r.employee, r.counterparty); return [...new Set(all_.filter(Boolean))]; });
+  must(people.length > 5 && !all.some((x) => people.some((n) => x.text.includes(n))), `имена не звучат: проверено ${people.length}`);
+  await v.locator('.agent', { hasText: 'STOCK AUDITOR' }).click(); await btn('Послушать', v).click(); await btn('Остановить', v).waitFor(); const one = (await said()).at(-1); must(one.text.startsWith('Я аудитор склада.') && one.who === 'stock' && (await v.locator('.said').innerText()).includes('Недостача'), 'агент отвечает на «Послушать», слова на экране');
+  await btn('Закрыть', v).click(); await v.waitForFunction(() => !speechSynthesis.speaking && !document.querySelector('.agent.talks'), null, { timeout: 300 }); step('закрытая панель замолкает');
+  const was = (await said()).length; await btn('Движение', v).click(); await btn('Показать ход', v).click(); await v.waitForFunction((n) => said.length > n + 5, was); if (shots) await v.screenshot({ path: path.join(shots, 'command-voice.png') });
+  must((await said()).slice(was + 2).every((x) => x.who && !x.works), 'в показе агент говорит, когда закончил работу');
+  await btn('Голос', v).click(); const left = (await said()).length; await v.waitForTimeout(1200); must((await said()).length === left && await btn('К итогу', v).isVisible(), 'голос выключен посреди показа: тишина, показ идёт дальше');
+  await btn('Голос', v).click(); await v.waitForFunction((n) => said.length > n, left); await v.evaluate(() => { location.hash = '#/1/documents'; }); await v.waitForSelector('.view.documents > :not(.boot)'); await quiet_(); step('в другом разделе агенты молчат'); await v.context().close();
 
   await p.locator('.agent', { hasText: 'STOCK AUDITOR' }).click(); await dlg().getByText('Передаёт:').waitFor(); step('панель агента: входы, документы, передача');
   await btn('Повторить проверку', dlg()).click(); await p.waitForFunction(() => !document.querySelector('dialog')); await btn('Сформировать отчёт').waitFor(); step('повтор задачи агента');

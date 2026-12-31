@@ -4,6 +4,7 @@ import { uploadDialog } from './documents.js';
 import { showFinding, MANY } from './investigations.js';
 import { scene } from '../scene.js';
 import { connectClaude } from '../connect.js';
+import { voice, listen, who } from '../voice.js';
 
 const STAGES = ['received', 'stored', 'ocr', 'extract', 'table', 'arithmetic', 'handoff', 'match', 'deviations', 'conclusion'];
 const watched = new Set(); // audits whose course was already shown on this visit
@@ -37,6 +38,7 @@ export default async function command({ signal, biz }) {
   async function act(what) { await post(`/audits/${audit.id}/${what}`); await reload(); }
 
   function drawAudit() {
+    voice.may(state.biz.consent?.data || (biz.demo && docs.every((d) => d.name.startsWith('DEMO')))); // DEMO is invented, nobody has to permit it
     drawControls();
     const claude = state.claude?.problem || (audit?.status === 'running' && audit.claude.problem); // what stopped Claude in a finished audit may be gone
     live.show({ audit, docs, claude: claude || '', sub: audit?.claude.calls ? `${plural(audit.claude.calls, 'запрос', 'запроса', 'запросов')}${WEB ? '' : ` · ${num(audit.claude.cost_usd, 2)} $`}` : WEB ? 'ваш аккаунт claude.ai' : state.claude?.model || '' }, asked);
@@ -80,10 +82,11 @@ export default async function command({ signal, biz }) {
 
   async function openAgent(id) {
     const list = (audit?.tasks || []).filter((t) => t.agent === id), a = agent(id);
-    if (!list.length) { dialog(a.title, [h('p', { class: 'code' }, a.name), h('p', null, a.duty), h('p', { class: 'mute' }, 'Задача появится после запуска аудита.')], { drawer: true }); return; }
-    const body = h('div'), d = dialog(a.title, body, { drawer: true });
+    const shut = new AbortController(), onclose = () => shut.abort();
+    if (!list.length) { dialog(a.title, [h('p', { class: 'code' }, a.name), listen(id, `${who(id)} Моя работа: ${a.duty}. Жду запуска аудита.`, shut.signal), h('p', null, a.duty), h('p', { class: 'mute' }, 'Задача появится после запуска аудита.')], { drawer: true, onclose }); return; }
+    const body = h('div'), d = dialog(a.title, body, { drawer: true, onclose });
     const parts = await Promise.all(list.map((t) => api(`/tasks/${t.id}`)));
-    fill(body, h('p', { class: 'code' }, a.name), parts.map((t) => taskView(t, audit, async (what) => { await post(`/tasks/${t.id}/${what}`); d.close(); await reload(); })));
+    fill(body, h('p', { class: 'code' }, a.name), listen(id, [who(id), ...parts.map((t) => t.say)].join(' '), shut.signal), parts.map((t) => taskView(t, audit, async (what) => { await post(`/tasks/${t.id}/${what}`); d.close(); await reload(); })));
   }
 
   /** Brings the agents on the screen of a phone, where the buttons are above them. */
@@ -126,7 +129,7 @@ export default async function command({ signal, biz }) {
 
   events.slice(-60).forEach((e) => addEvent(e)); drawDocs(); drawAudit();
   if (!audit) { events.filter((e) => Date.now() - Date.parse(e.at) < 20000).forEach(live.event); setTimeout(() => !signal.aborted && lookFirst(), 500); } // the documents came while the screen was opening
-  if (audit?.status === 'done' && !watched.has(audit.id)) setTimeout(() => !signal.aborted && replay().then(lookFirst, () => {}), 700);
+  if (audit?.status === 'done' && motion.on && !watched.has(audit.id)) setTimeout(() => !signal.aborted && replay().then(lookFirst, () => {}), 700);
   document.addEventListener('claude', drawAudit, { signal });
   return [
     h('div', { class: 'bar' }, controls, clockEl), phases, left,

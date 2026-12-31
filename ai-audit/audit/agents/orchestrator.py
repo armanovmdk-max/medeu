@@ -13,10 +13,11 @@ from typing import Any
 
 from sqlalchemy import delete, select
 
-from audit.agents import cards
+from audit.agents import cards, speech
 from audit.agents.cards import Interrupted
 from audit.agents.registry import AGENTS, PHASES, PLAN
 from audit.agents.work import Task, Work, _plain
+from audit.ai.anonymizer import Anonymizer
 from audit.ai.client import ClaudeClient
 from audit.core.events import emit
 from audit.core.logging import get_logger
@@ -79,7 +80,7 @@ class Orchestrator:
             db.flush()
             db.add_all([AgentTask(audit_id=a.id, key=k, agent=ag, title=t, phase=p, depends_on=list(d)) for k, ag, t, p, d in PLAN])
             aid = a.id
-        emit("audit.started", "Аудит начат", business_id=business_id, audit_id=aid, agent="chief")
+        emit("audit.started", "Аудит начат", business_id=business_id, audit_id=aid, agent="chief", say=speech.START)
         self.advance(aid)
         return aid
 
@@ -221,13 +222,16 @@ class Orchestrator:
                     a.status = "done" if state.get("report") in ("done", "review") else "error"
                     a.error = "" if a.status == "done" else "Отчёт не собран: повторите задачу «Предварительный отчёт»"
                     failed = [t.title for t in ts if t.status in ("error", "stopped")]
-                    info = (a.business_id, a.status, a.active_ms, len(db.scalars(select(Finding.id).where(Finding.audit_id == audit_id)).all()), failed)
+                    info = (a.business_id, db.get(Business, a.business_id).currency, a.status, a.active_ms, failed)
             for i in ready:
                 self.queue.enqueue(JOB, i)
         if over:
-            biz, status, ms, n, failed = info
+            biz, currency, status, ms, failed = info
+            found = cards.load(audit_id)
+            n = len(found)
             text = f"Аудит завершён за {_time(ms)}. Карточек: {n}." + (" Не выполнено: " + ", ".join(failed) + "." if failed else "")
-            emit("audit.finished", text, business_id=biz, audit_id=audit_id, agent="chief", level="success" if status == "done" and not failed else "warning")
+            emit("audit.finished", text, business_id=biz, audit_id=audit_id, agent="chief", level="success" if status == "done" and not failed else "warning",
+                 say=speech.outcome(cards.totals(found), n, currency, len(failed), status == "done"))
 
     def recover(self) -> None:
         """After a restart: unfinished audits go on."""
@@ -308,7 +312,7 @@ class Orchestrator:
             row = db.get(AgentTask, t.id)
             if row and row.status == "running":
                 row.step = f"{why}. Повторю автоматически"[:300]
-        emit("agent.waiting", f"{AGENTS[t.agent].title}: {why}. Повторю автоматически", business_id=t.business_id, audit_id=t.audit_id, agent=t.agent, level="warning", task_id=t.id)
+        emit("agent.waiting", f"{AGENTS[t.agent].title}: {why}. Повторю автоматически", business_id=t.business_id, audit_id=t.audit_id, agent=t.agent, level="warning", task_id=t.id, say=speech.WAIT)
 
     def _end(self, t: Task) -> None:
         with self._guard, session_scope() as db:
@@ -330,8 +334,9 @@ class Orchestrator:
                 db.flush()
             next_agents = [(x.agent, x.key) for x in self._tasks(db, t.audit_id) if t.key in x.depends_on and x.agent != t.agent]
             status, found, title = row.status, row.findings_count, row.title
+        said = speech.short(t.key, t.result, t.records, Anonymizer.for_business(t.business_id))
         emit("agent.finished", f"{AGENTS[t.agent].title}: {t.result.get('summary') or title}", business_id=t.business_id, audit_id=t.audit_id, agent=t.agent,
-             level="warning" if status == "review" else "success", task_id=t.id, status=status, records=t.records, findings=found)
+             level="warning" if status == "review" else "success", task_id=t.id, status=status, records=t.records, findings=found, say=said)
         for agent in dict.fromkeys(a for a, _ in next_agents):
             emit("agent.handoff", f"{AGENTS[t.agent].title} → {AGENTS[agent].title}: " + (plural(found, "карточка", "карточки", "карточек") if found else f"записей {t.records}"),
                  business_id=t.business_id, audit_id=t.audit_id, agent=t.agent, from_agent=t.agent, to_agent=agent, findings=found, records=t.records)
@@ -345,7 +350,7 @@ class Orchestrator:
                 return
             row.status, row.error, row.step, row.finished_at = "error", err[:2000], "", utcnow()
             aid, agent, biz = row.audit_id, row.agent, db.get(Audit, row.audit_id).business_id
-        emit("agent.error", f"{AGENTS[agent].title}: ошибка. {err[:300]}", business_id=biz, audit_id=aid, agent=agent, level="error", task_id=ref)
+        emit("agent.error", f"{AGENTS[agent].title}: ошибка. {err[:300]}", business_id=biz, audit_id=aid, agent=agent, level="error", task_id=ref, say=speech.ERROR)
         self.advance(aid)
 
     # ---------- view ----------

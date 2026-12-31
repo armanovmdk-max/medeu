@@ -204,7 +204,9 @@ def test_demo_audit_report_and_exports(server):
     a = wait(lambda: c.get(f"/api/audits/{aid}").json(), lambda x: x["status"] == "done")
     assert len(a["tasks"]) == 14 and a["progress"]["done"] == 14 and a["report_at"] and a["claude"]["problem"]
     t = c.get(f"/api/tasks/{next(x['id'] for x in a['tasks'] if x['key'] == 'cash')}").json()
-    assert t["cards"] and t["document_list"] and t["handed_to"] and t["records"] > 0
+    assert t["cards"] and t["document_list"] and t["handed_to"] and t["records"] > 0 and t["say"].startswith("Докладываю по кассе. Проверено записей:")
+    chief = c.get(f"/api/tasks/{next(x['id'] for x in a['tasks'] if x['key'] == 'report')}").json()
+    assert chief["say"].startswith("Отчёт готов") and "Подтверждённые потери: " in chief["say"]
     fs = c.get(f"/api/audits/{aid}/findings").json()["items"]
     f = c.get(f"/api/findings/{next(x['id'] for x in fs if x['rule'] == 'PUR-01')}").json()
     assert f["evidence"][0]["document"] and f["alternatives"] and f["checks"] and f["formula"]

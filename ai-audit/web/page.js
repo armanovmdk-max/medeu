@@ -104,8 +104,11 @@ function jpeg({ rgba, width, height }) {
 }
 
 // ---------- Claude on the viewer's own account ----------
-let sample = null;
+let sample = null, tts;
+/** The voice of Claude, or null where claude.ai does not offer it. The interface asks only after a press. */
+const speech = () => { tts ||= Promise.resolve(window.claude?.use('tts')).then((t) => t || null, () => null); return tts; };
 async function connect() {
+  speech();
   try { sample = (await window.claude?.use('sample')) || null; } catch { sample = null; }
   const can = sample ? await sample.limits().catch(() => null) : null;
   WEB.images = can?.images || null;
@@ -154,7 +157,7 @@ class Live {
 
   close() { listener = null; }
 }
-const WEB = globalThis.AUDIT_WEB = { fetch: request, Events: Live, download, image, keeps: false, saved: 0, trouble: '', images: null, flush: () => call({ t: 'save' }) };
+const WEB = globalThis.AUDIT_WEB = { fetch: request, Events: Live, download, image, tts: speech, keeps: false, saved: 0, trouble: '', images: null, flush: () => call({ t: 'save' }) };
 
 // ---------- start ----------
 async function run() {
