@@ -8,7 +8,7 @@ const step = (t) => console.log(`ok  ${t}`);
 const must = (c, t) => { if (!c) throw new Error(t); step(t); };
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] }); // a drawn camera instead of a real one
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'ru-RU', acceptDownloads: true, deviceScaleFactor: shots ? 2 : 1 });
   const p = await ctx.newPage();
   p.setDefaultTimeout(20000);
@@ -141,6 +141,12 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await p.locator('.pg').first().click(); await p.waitForSelector('.photo img'); await btn('Добавить').click(); await field('Дата').fill('2026-10-01'); await field('Сумма').fill('5000'); await btn('Добавить', dlg()).click();
   await p.locator('.recs tbody tr', { hasText: '5 000' }).waitFor(); step('запись внесена вручную рядом с фото'); await shot('photo');
 
+  // the camera of the computer: page after page, an unneeded one is removed, closing does not lose the rest
+  await go('documents'); await btn('Снять страницу').click(); await p.getByText('Камера включена').waitFor(); await btn('Снять', dlg()).click(); await p.waitForSelector('.shots img'); await btn('Снять', dlg()).click(); await btn('Загрузить 2 снимка', dlg()).waitFor();
+  await btn('Убрать снимок', dlg()).click(); await btn('Загрузить 1 снимок', dlg()).click(); await p.locator('.dn', { hasText: 'Фото 20' }).first().waitFor(); step('камера снимает прямо в программе, фото попало в документы');
+  await btn('Снять страницу').click(); await p.getByText('Камера включена').waitFor(); await btn('Снять', dlg()).click(); await p.waitForSelector('.shots img'); await btn('Закрыть', dlg()).click(); await p.getByText('Не загружено: 1 снимок').waitFor(); await btn('Отмена', dlg()).click(); step('закрытое окно камеры не теряет снимки молча');
+  for (const [name, text] of [['NotAllowedError', 'Камера не разрешена'], ['NotFoundError', 'Камера не найдена'], ['NotReadableError', 'Камера занята']]) { await p.evaluate((n) => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('x', n); }; }, name); await btn('Снять страницу').click(); await p.getByText(text).waitFor(); must(await dlg().getByText('Выбрать фото').count() === 1 && await btn('Снять', dlg()).isDisabled(), `${text.toLowerCase()}: понятно почему и что делать`); await btn('Закрыть', dlg()).click(); }
+
   // sources and settings
   await go('command'); await p.locator('.core').click(); await field('API-ключ Claude').waitFor(); await btn('Подключить', dlg()).click(); await dlg().getByText('Введите API-ключ').waitFor();
   await field('API-ключ Claude').fill('sk-ant-x'); await btn('Подключить', dlg()).click(); await dlg().getByText('Без согласия клиента').waitFor(); await p.keyboard.press('Escape'); step('ядро подключается одним окном: ключ и согласие');
@@ -197,7 +203,8 @@ const must = (c, t) => { if (!c) throw new Error(t); step(t); };
   await t.getByLabel('Код с экрана компьютера').fill(code.toLowerCase()); await btn('Войти', t).click(); await t.waitForSelector('.tabs'); await toast('Телефон подключён'); step('телефон входит по коду, компьютер это видит');
   await t.context().clearCookies(); await t.goto('about:blank'); await t.goto(`${at}/#pair=${code.replace('-', '')}`); await t.waitForSelector('.tabs'); must(!(await t.evaluate(() => location.hash)).includes('pair'), 'картинка с кодом открывает программу сразу, код не остаётся в адресе');
   const own = await p.locator('.side option', { hasText: 'Проверка интерфейса' }).getAttribute('value');
-  await t.evaluate((id) => { location.hash = `#/${id}/documents`; }, own); await t.locator('.view.documents input[capture]').setInputFiles({ name: 'чек с телефона.png', mimeType: 'image/png', buffer: Buffer.concat([fs.readFileSync(path.join(dir, 'страница 1.png')), Buffer.from('phone')]) }); await t.getByText('чек с телефона.png').first().waitFor(); step('фото с камеры телефона попало в документы');
+  await t.evaluate((id) => { location.hash = `#/${id}/documents`; }, own); await t.locator('.view.documents label.cam').click(); await t.getByText('Камера не открылась?').waitFor(); step('телефон не открыл камеру: программа сразу предлагает другой способ'); must(await btn('Камера в программе', t).count() === 0, 'лишних способов, которые не сработают без HTTPS, нет');
+  await t.locator('dialog input[type=file]').setInputFiles({ name: 'чек с телефона.png', mimeType: 'image/png', buffer: Buffer.concat([fs.readFileSync(path.join(dir, 'страница 1.png')), Buffer.from('phone')]) }); await t.getByText('чек с телефона.png').first().waitFor(); step('фото с камеры телефона попало в документы');
   await t.evaluate((id) => { location.hash = `#/${id}/settings/claude`; }, own); await t.getByText('Ключ вводится и меняется на самом компьютере').waitFor(); must(await t.locator('input[type=password]').count() === 0 && await t.locator('.tab', { hasText: 'Мой пароль' }).count() === 0, 'ключ и пароли с телефона не вводятся');
   await t.evaluate((id) => { location.hash = `#/${id}/sources`; }, own); await btn('Подключить систему', t).click(); await t.getByText('Адреса и пароли 1С и iiko вводятся на самом компьютере').waitFor(); step('подключения 1С и iiko настраиваются только на компьютере');
   closed = true; await btn('Выключить доступ').click(); await p.getByText('Доступ выключен').waitFor(); must(await t.evaluate(() => fetch('/api/health').then(() => false, () => true)), 'доступ выключен: телефон программу больше не видит');

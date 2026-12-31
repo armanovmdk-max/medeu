@@ -144,7 +144,8 @@ class JobQueue:
             if job is None:
                 self._wake.clear()
                 try:
-                    await asyncio.wait_for(self._wake.wait(), 1.0)  # retries become due without a wake-up
+                    async with asyncio.timeout(1):  # retries become due without a wake-up; wait_for of Python 3.11 can lose stop()
+                        await self._wake.wait()
                 except TimeoutError:
                     pass
                 continue
@@ -156,7 +157,8 @@ class JobQueue:
                 await asyncio.shield(task)
                 self._finish(job_id, status="done", finished_at=utcnow())
             except asyncio.CancelledError:
-                if task.cancelled():
+                me = asyncio.current_task()
+                if task.cancelled() and not (me and me.cancelling()):
                     continue  # this job was cancelled, the worker lives on
                 task.cancel()
                 await asyncio.wait({task})  # its thread, if any, has written everything

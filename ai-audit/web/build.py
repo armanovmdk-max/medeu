@@ -14,9 +14,11 @@ import re
 import shutil
 import sys
 import tarfile
+import time
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -38,8 +40,15 @@ def fetch(name: str, url: str, sha: str) -> bytes:
     f = CACHE / name
     if not f.exists() or hashlib.sha256(f.read_bytes()).hexdigest() != sha:
         CACHE.mkdir(exist_ok=True)
-        with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - fixed https addresses
-            f.write_bytes(r.read())
+        for pause in (2, 5, 15, 0):  # one dropped connection must not stop the build
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r:  # noqa: S310 - fixed https addresses
+                    f.write_bytes(r.read())
+                break
+            except (OSError, HTTPException):
+                if not pause:
+                    raise
+                time.sleep(pause)
     data = f.read_bytes()
     if hashlib.sha256(data).hexdigest() != sha:
         raise SystemExit(f"{name}: контрольная сумма не совпала")

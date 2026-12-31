@@ -2,6 +2,7 @@
 
 import datetime as dt
 import functools
+import hashlib
 import http.server
 import importlib.util
 import io
@@ -49,6 +50,31 @@ def word():
 def content(module, data: bytes):
     d = module.Document(io.BytesIO(data))
     return [p.text for p in d.paragraphs], [[[c.text for c in r.cells] for r in t.rows] for t in d.tables]
+
+
+def test_a_dropped_connection_does_not_stop_the_build(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("web_build", ROOT / "web" / "build.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    data, asked = b"library", []
+
+    def flaky(url, timeout):
+        asked.append(url)
+        if len(asked) < 3:
+            raise OSError("EOF occurred in violation of protocol")
+        return io.BytesIO(data)
+
+    monkeypatch.setattr(build, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    monkeypatch.setattr(build.urllib.request, "urlopen", flaky)
+    sha = hashlib.sha256(data).hexdigest()
+    assert build.fetch("a.whl", "https://x.example/a.whl", sha) == data and len(asked) == 3
+    assert build.fetch("a.whl", "https://x.example/a.whl", sha) == data and len(asked) == 3  # taken from the cache
+    with pytest.raises(SystemExit):  # something else instead of the library is still refused
+        build.fetch("b.whl", "https://x.example/b.whl", "0" * 64)
+    monkeypatch.setattr(build.urllib.request, "urlopen", lambda url, timeout: (_ for _ in ()).throw(OSError("нет сети")))
+    with pytest.raises(OSError, match="нет сети"):
+        build.fetch("c.whl", "https://x.example/c.whl", sha)
 
 
 def test_word_is_read_like_python_docx(word):
