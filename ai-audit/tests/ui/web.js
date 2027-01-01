@@ -27,7 +27,11 @@ function claudeAi() {
     return { text: `Ответ:\n\`\`\`json\n${JSON.stringify(make(schema, schema, ''))}\n\`\`\``, truncated: false };
   };
   sample.limits = async () => ({ images: { maxCount: 5 }, tools: { maxCount: 10 } });
-  window.claude = { use: async (n) => ({ sample, downloads: { save: async ({ filename, data }) => { saved.push({ filename, data }); return { status: 'saved' }; } } }[n] || null) };
+  // the voice of Claude; the browser's own voice must stay silent
+  const heard = window.heard = [], own = window.own = []; let count = 0, onLine;
+  window.SpeechSynthesisUtterance = class {}; Object.defineProperty(window, 'speechSynthesis', { value: { getVoices: () => [{ name: 'x', lang: 'ru-RU', localService: true }], speak: (u) => own.push(u), cancel() {} } });
+  const tts = { onLine: (f) => { onLine = f; }, stop: async () => {}, add: async ([x]) => { if (window.mute) throw { code: 'not_granted', message: 'no' }; const line = count; count += 1; heard.push(x); onLine?.({ line, id: x.id }); await new Promise((ok) => { setTimeout(ok, x.text.length); }); return { playedMs: 1 }; } };
+  window.claude = { use: async (n) => ({ sample, tts, downloads: { save: async ({ filename, data }) => { saved.push({ filename, data }); return { status: 'saved' }; } } }[n] || null) };
 }
 
 (async () => {
@@ -56,6 +60,16 @@ function claudeAi() {
   step('audit from the screen');
   await btn('Открыть отчёт').click();
   for (const [i, [label, ext]] of [['PDF', 'pdf'], ['Word', 'docx'], ['Excel', 'xlsx']].entries()) { await btn(label).click(); const [name, data] = await file(i); must(name.endsWith(`.${ext}`), `${label}: ${name}, ${data.length}`); fs.writeFileSync(path.join(out, `report.${ext}`), data); }
+
+  // the agents speak with the voice of Claude
+  await p.evaluate((b) => { location.hash = `#/${b}/command`; }, demo); await p.waitForSelector('.stage'); await btn('Движение').click();
+  must(await p.evaluate(() => heard.length === 0), 'nobody speaks before a press');
+  await btn('Голос').click(); await btn('Послушать ход').click(); await btn('К итогу').waitFor(); await btn('К итогу').waitFor({ state: 'hidden' });
+  const heard = await p.evaluate(() => window.heard), titles = new Set(heard.map((x) => x.text));
+  must(titles.size > 14 && heard.every((x) => ['buttery', 'airy', 'glassy', 'rounded'].includes(x.voice) && x.rate >= 0.7 && x.rate <= 1.5 && x.language === 'ru' && x.text.length <= 2000) && new Set(heard.map((x) => `${x.voice} ${x.rate}`)).size === 13, `13 voices of Claude, ${heard.length} phrases`);
+  must(heard.filter((x) => x.gapBeforeMs).length > 10, 'the next phrase is ready in time');
+  await btn('Голос').click(); await p.evaluate(() => { mute = true; }); await btn('Голос').click(); await btn('Голос').waitFor({ state: 'hidden' }); await btn('Движение').click();
+  must(await p.evaluate(() => own.length === 0), 'the person has forbidden speech: the button is gone, no other voice instead');
 
   // Claude: one press on the core; nothing leaves the page before it
   await p.evaluate((b) => { location.hash = `#/${b}/command`; }, demo); await p.waitForSelector('.stage');
@@ -93,6 +107,9 @@ function claudeAi() {
   const mine = (await api('/businesses')).find((b) => b.name === 'Кафе').id;
   for (const d of await settled(mine)) result.files[d.name] = { doc: await api(`/documents/${d.id}`), records: await api(`/documents/${d.id}/records?limit=500`) };
   step(`own files: ${Object.keys(result.files).length}`);
+  await p.evaluate((b) => { location.hash = `#/${b}/command`; }, mine); await p.waitForSelector('.stage'); const spoke = await p.evaluate(() => window.heard.length);
+  await btn('Голос').click(); await p.locator('dialog', { hasText: 'Нужно согласие клиента' }).waitFor(); await btn('Отмена').click();
+  must(await p.evaluate((n) => heard.length === n && own.length === 0, spoke), 'real files: not a word to the voice of Claude without consent');
   await p.evaluate(() => { outOfLimit = false; }); await p.click('#claude a'); await btn('Подключить').click(); await p.locator('dialog .note', { hasText: 'Без согласия клиента' }).waitFor();
   await p.locator('dialog label', { hasText: 'передавать данные документов' }).click(); await btn('Подключить').click(); await p.locator('dialog .note', { hasText: 'Укажите, кто дал согласие' }).waitFor();
   must(!(await api('/businesses')).find((b) => b.id === mine).consent.data, 'real files: no consent, no connection');

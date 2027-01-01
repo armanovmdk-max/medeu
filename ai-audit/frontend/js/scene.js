@@ -1,6 +1,7 @@
 // The live scene: thirteen agents at work and the papers that fly between them.
 // It plays only events of the journal, in their order. A quick audit takes a second, so the scene plays it slower and says so.
 import { h, s, fill, state, icon, badge, button, STATUS, GLYPH, num, plural, motion, isAdmin, bot } from './core.js';
+import { voice } from './voice.js';
 
 // around the core clockwise in the order of work; on a narrow screen css/app.css puts them in three columns
 const PLACE = { chief: [50, 10], ocr: [70.5, 10], cash: [89, 28], stock: [90, 49], foodcost: [89, 70], purchase: [81.5, 90], hr: [60.5, 90], sales: [39.5, 90], accounting: [18.5, 90], finance: [11, 70], fraud: [10, 49], qc: [11, 28], profit: [29.5, 10] };
@@ -8,6 +9,9 @@ const PRIORITY = ['running', 'error', 'review', 'pending', 'paused', 'stopped', 
 const PLAYED = /^(audit\.(started|finished)|agent\.(started|step|finished|handoff|error|stopped|waiting)|document\.(received|handoff))$/;
 const WORK = 1500; // an agent is seen at work at least this long, ms
 const ASKS = /^(Анализ Claude|Claude запрашивает)/;
+/** What the agent says about an event. The journals written before the voices have only the numbers. */
+const words = (e) => e.data?.say || (e.type === 'agent.finished' ? `Готово. Проверено записей: ${num(e.data?.records || 0)}. Карточек: ${e.data?.findings || 0}.` : '');
+const line = (e) => (words(e) ? { id: e.agent || 'chief', text: words(e) } : undefined);
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 const tally = ({ records, findings }) => [records ? `${num(records)} зап.` : '', findings ? `${findings} карт.` : ''].filter(Boolean).join(' · ');
 export const taskOf = (audit, id) => (audit?.tasks || []).filter((t) => t.agent === id).sort((a, b) => PRIORITY.indexOf(a.status) - PRIORITY.indexOf(b.status))[0];
@@ -27,12 +31,15 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
     nodes[a.id] = h('button', { type: 'button', class: 'agent', style: { '--x': `${x}%`, '--y': `${y}%`, '--a': a.id, '--i': i }, onclick: () => onAgent(a.id) }, bot(a.id), h('span', { class: 'as' }), h('span', { class: 'in' }), h('b', null, a.name), h('span', { class: 'at' }, a.title), h('span', { class: 'an' }));
     stage.append(nodes[a.id]);
   });
-  stage.append(trails, papers);
+  const bubble = h('p', { class: 'bubble', 'aria-hidden': 'true', hidden: true });
+  stage.append(trails, papers, bubble);
 
   const lamp = h('span', { class: 'lampbox' }), say = h('p', { class: 'say' });
   const skip = button('К итогу', () => flush(), { ico: 'close', kind: 'small', title: 'Не показывать ход, сразу итог' }), again = button('Показать ход', () => onReplay(), { ico: 'play', kind: 'small', title: 'Как документы и карточки переходили между агентами в этом аудите' });
-  const move = h('button', { type: 'button', class: 'btn small', 'aria-label': 'Движение', onclick: () => { motion.on = !motion.on; if (!motion.on) flush(); caption(); } });
-  const el = h('section', { class: 'scene', 'aria-label': 'Агенты за работой' }, h('header', { class: 'cap' }, lamp, say, h('div', { class: 'row' }, skip, again, move)), stage);
+  const move = h('button', { type: 'button', class: 'btn small tgl', 'aria-label': 'Движение', onclick: () => { motion.on = !motion.on; if (!motion.on) flush(); caption(); } });
+  const sound = button('Голос', () => voice.turn(!voice.on), { ico: 'silent', kind: 'small tgl' });
+  sound.setAttribute('aria-label', 'Голос');
+  const el = h('section', { class: 'scene', 'aria-label': 'Агенты за работой' }, h('header', { class: 'cap' }, lamp, say, h('div', { class: 'row' }, skip, again, sound, move)), stage);
 
   // ---------- geometry: from the real boxes, so it is the same on a phone ----------
   function measure() {
@@ -42,6 +49,7 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
     for (const [id, x] of [...Object.entries(nodes), ['core', core], ['docs', docs], ['report', report]]) { const b = x.getBoundingClientRect(); at[id] = [b.left - r.left + b.width / 2, b.top - r.top + b.height / 2]; }
     const [cx, cy] = at.core;
     for (const a of agents) { const [x, y] = at[a.id]; wires[a.id].setAttribute('d', `M${cx} ${cy}Q${x + (cx - x) * 0.35} ${y + (cy - y) * 0.75} ${x} ${y}`); }
+    if (voice.now) talker();
   }
   const sizes = new ResizeObserver(measure), sight = new IntersectionObserver(([x]) => stage.classList.toggle('rest', !x.isIntersecting));
   sizes.observe(stage); sight.observe(stage);
@@ -121,10 +129,26 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
     fill(lamp, record ? badge(record, 'warn') : late ? badge('Замедленный показ', 'warn') : playing || audit?.status === 'running' ? badge('В реальном времени', 'run') : badge(...(STATUS[audit?.status] || STATUS.pending)));
     lamp.title = record ? 'Запись из журнала событий: так документы и карточки передавались в этом аудите' : late ? 'Программа уже посчитала быстрее. События показаны по порядку, но медленнее, чтобы их было видно' : 'Движутся только настоящие события';
     if (!playing) say.textContent = !motion.on ? 'Движение выключено. Состояние агентов обновляется без анимации' : audit?.status === 'done' ? 'Аудит завершён. Можно посмотреть, кто и что кому передал' : audit?.status === 'running' ? 'Агенты работают' : real.docs.length ? 'Документы у агентов. Можно начинать аудит' : 'Загрузите документы, и агенты начнут их разбирать';
-    skip.hidden = !playing; again.hidden = playing || !motion.on || !['done', 'stopped', 'error'].includes(audit?.status);
+    again.lastChild.textContent = motion.on ? 'Показать ход' : 'Послушать ход'; skip.hidden = !playing; again.hidden = playing || !(motion.on || voice.on) || !['done', 'stopped', 'error'].includes(audit?.status);
     outN.textContent = playing && writing ? 'готовится' : audit?.report_at ? 'готов' : 'ещё нет';
     move.setAttribute('aria-pressed', motion.on); move.title = motion.on ? 'Выключить движение' : 'Включить движение'; move.classList.toggle('on', motion.on); fill(move, icon(motion.on ? 'pause' : 'play'), h('span', null, 'Движение'));
   }
+  /** The bubble stands at the one who is heard now, with the same words. */
+  function talker() {
+    const x = voice.now, box = x && at[x.id];
+    for (const a of agents) nodes[a.id].classList.toggle('talks', a.id === x?.id);
+    bubble.hidden = !box;
+    if (box) {
+      bubble.textContent = x.text;
+      const up = box[1] - nodes[x.id].offsetHeight / 2 - bubble.offsetHeight - 10, left = Math.max(8, Math.min(stage.clientWidth - bubble.offsetWidth - 8, box[0] - bubble.offsetWidth / 2));
+      bubble.classList.toggle('under', up < 6);
+      Object.assign(bubble.style, { left: `${left}px`, top: `${up < 6 ? box[1] + nodes[x.id].offsetHeight / 2 + 10 : up}px` });
+      bubble.style.setProperty('--tip', `${Math.max(18, Math.min(bubble.offsetWidth - 18, box[0] - left))}px`);
+    }
+    sound.hidden = voice.forbidden; sound.setAttribute('aria-pressed', voice.on); sound.title = voice.on ? 'Выключить голос' : 'Агенты расскажут вслух, что нашли'; sound.classList.toggle('on', voice.on); fill(sound, icon(voice.on ? 'sound' : 'silent'), h('span', null, 'Голос'));
+  }
+  const heardNow = () => { talker(); caption(); };
+  document.addEventListener('voice', heardNow, { signal });
   function sync() {
     for (const a of agents) {
       const t = taskOf(real.audit, a.id);
@@ -136,14 +160,15 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
   }
 
   // ---------- the journal, played at a pace the eye can follow ----------
+  const speak = (e) => { const x = line(e); return x && voice.on ? voice.tell(x.id, x.text, line(queue.find((q) => /finished$/.test(q.type) && words(q)) || {})) : null; };
   async function beat(e, my) {
     const d = e.data || {}, id = e.agent, rest = (ms) => sleep(ms / haste()), stays = () => my === turn;
     if (e.type !== 'agent.step') { say.textContent = e.message; say.title = e.message; }
     if (e.type === 'audit.started') {
       await Promise.all(Object.values(landing));
       if (!stays()) return;
-      since.audit = Date.now(); writing = true; caption(); agents.forEach((a) => { set(a.id, 'pending'); nodes[a.id].querySelector('.in').replaceChildren(); }); ripple(); await rest(500);
-    } else if (e.type === 'audit.finished') { await Promise.all(Object.values(landing)); if (stays()) { ripple(); await rest(900); }
+      since.audit = Date.now(); writing = true; caption(); agents.forEach((a) => { set(a.id, 'pending'); nodes[a.id].querySelector('.in').replaceChildren(); }); ripple(); speak(e); await rest(500);
+    } else if (e.type === 'audit.finished') { await Promise.all(Object.values(landing)); if (stays()) { ripple(); await speak(e); await rest(900); }
     } else if (e.type === 'document.received') {
       if (seen.ocr.status !== 'running') set('ocr', 'running', 'Принимает документы');
       fly('docs', 'ocr', { ext: d.fmt }); await rest(120);
@@ -165,6 +190,8 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
       if (!stays()) return;
       set(id, { 'agent.error': 'error', 'agent.stopped': 'stopped', 'agent.waiting': 'pending' }[e.type] || d.status || 'done', e.type === 'agent.finished' ? tally(d) : '');
       nodes[id].animate({ scale: ['1', '1.05', '1'] }, { duration: 380 });
+      await speak(e);
+      if (!stays()) return;
       if (e.type === 'agent.finished' && keys[id] === 'report') fly('chief', 'report', { kind: 'final', ext: 'PDF' });
       await rest(180);
     }
@@ -182,19 +209,26 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
     if (my !== turn) return;
     settle();
   }
+  /** Without movement the team can still be heard one after another. */
+  async function read(events, title) {
+    const my = turn;
+    playing = true; record = title; caption();
+    for (const [i, e] of events.entries()) { say.textContent = e.message; await voice.tell(line(e).id, line(e).text, line(events[i + 1] || {})); if (my !== turn) return; }
+    settle();
+  }
   function settle() { playing = false; record = ''; since.audit = 0; writing = false; if (!stale) sync(); caption(); }
   /** Straight to the state in the database. */
   function flush() {
-    turn += 1; queue = []; asking.clear(); papers.replaceChildren(); trails.replaceChildren(); ripples.replaceChildren();
+    turn += 1; queue = []; voice.hush(); asking.clear(); papers.replaceChildren(); trails.replaceChildren(); ripples.replaceChildren();
     stage.getAnimations({ subtree: true }).forEach((a) => { if (!(a instanceof CSSAnimation || a instanceof CSSTransition)) a.cancel(); });
     Object.keys(landing).forEach((k) => delete landing[k]);
     stale = false; settle();
   }
-  const hidden = () => document.hidden && playing && flush();
+  const hidden = () => { if (document.hidden) { if (playing) flush(); else voice.hush(); } };
   document.addEventListener('visibilitychange', hidden);
-  signal.addEventListener('abort', () => { turn += 1; queue = []; clearInterval(talks); sizes.disconnect(); sight.disconnect(); document.removeEventListener('visibilitychange', hidden); });
+  signal.addEventListener('abort', () => { turn += 1; queue = []; voice.hush(); clearInterval(talks); sizes.disconnect(); sight.disconnect(); document.removeEventListener('visibilitychange', hidden); });
 
-  sync(); caption();
+  sync(); caption(); talker();
   return {
     el,
     /** New state from the database; `asked` is when it was requested. */
@@ -207,13 +241,15 @@ export function scene({ signal, onAgent, onCore, onReplay, docsLink, reportLink 
       caption();
     },
     event(e) {
-      if (!PLAYED.test(e.type) || !motion.on || document.hidden) return;
+      if (!PLAYED.test(e.type) || document.hidden) return;
+      if (!motion.on) { if (playing && /^(audit|agent)\./.test(e.type)) flush(); if (words(e)) speak(e); return; }
       if (/^(audit|agent)\./.test(e.type) && e.type !== 'agent.step') { heard = Date.now(); stale = true; }
       if (record) flush(); // something real is going on
       queue.push(e); play();
     },
     replay(events, title) {
-      if (playing || !motion.on || document.hidden) return;
+      if (playing || document.hidden) return;
+      if (!motion.on) { if (voice.on) read(events.filter((e) => /finished$/.test(e.type) && words(e)), title); return; }
       queue = events.filter((e) => PLAYED.test(e.type)); record = title; play();
     },
     get playing() { return playing; },

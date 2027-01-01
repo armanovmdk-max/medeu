@@ -12,12 +12,13 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from audit.agents import cards
+from audit.agents import cards, speech
 from audit.agents.orchestrator import AuditError
 from audit.agents.registry import AGENTS
+from audit.ai.anonymizer import Anonymizer
 from audit.api.deps import Auditor, Route, Svc, Viewer, act, business, owned
 from audit.core.events import emit
-from audit.db.models import AgentTask, Audit, Document, Finding, Recommendation, Report, utcnow
+from audit.db.models import AgentTask, Audit, Business, Document, Finding, Recommendation, Report, utcnow
 from audit.db.session import session_scope
 from audit.engine import taxonomy as tx
 from audit.reports import export
@@ -97,12 +98,16 @@ def task(task_id: int, u: Viewer) -> dict:
     with session_scope() as db:
         docs = [{"id": d.id, "name": d.name, "source": d.source, "status": d.status, "records": d.record_count} for d in db.scalars(select(Document).where(Document.id.in_(t.documents or [])).order_by(Document.id))]
         by_key = {x.key: x for x in db.scalars(select(AgentTask).where(AgentTask.audit_id == t.audit_id))}
-    a = AGENTS[t.agent]
+        b = db.get(Business, db.get(Audit, t.audit_id).business_id)
+    a, found = AGENTS[t.agent], cards.load(t.audit_id)
+    said = speech.full(t.key, t.status, t.step, t.result or {}, t.records_done or 0, Anonymizer.for_business(b.id))
+    if t.key == "report" and t.status in ("done", "review"):
+        said += " " + speech.outcome(cards.totals(found), len(found), b.currency)
     r = {k: v for k, v in (t.result or {}).items() if k not in ("summary", "ai")}
-    return {**_task(t), "result": r, "duty": a.duty, "name": a.name, "agent_title": a.title, "kinds": [tx.label(k) for k in a.kinds], "document_list": docs,
+    return {**_task(t), "say": said, "result": r, "duty": a.duty, "name": a.name, "agent_title": a.title, "kinds": [tx.label(k) for k in a.kinds], "document_list": docs,
             "received_from": [{"agent": by_key[k].agent, "title": AGENTS[by_key[k].agent].title, "status": by_key[k].status} for k in t.depends_on if k in by_key],
             "handed_to": [{"agent": x.agent, "title": AGENTS[x.agent].title} for x in by_key.values() if t.key in x.depends_on and x.agent != t.agent],
-            "cards": [{"id": f["id"], "number": f["number"], "title": f["title"], "category": f["category"], "amount": f["amount"], "qc": f["qc"]} for f in cards.load(t.audit_id, t.agent)]}
+            "cards": [{"id": f["id"], "number": f["number"], "title": f["title"], "category": f["category"], "amount": f["amount"], "qc": f["qc"]} for f in found if f["agent"] == t.agent]}
 
 
 @router.post("/audits/{audit_id}/{action}")
